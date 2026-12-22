@@ -20,6 +20,8 @@ pub enum ThreadError {
     Busy,
     NoTurn,
     StaleRequest,
+    StaleTurn,
+    EmptyResult,
     InvalidChoice,
     UnknownCursor,
 }

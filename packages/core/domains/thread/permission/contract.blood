@@ -7,6 +7,10 @@ pub struct Permission {
     pub options: Vec<Choice>,
     pub command: str = "",
     pub cwd: str = "",
+    pub code: str = "",
+    pub agent: str = "",
+    pub description: str = "",
+    pub prompt: str = "",
     pub paths: Vec<str> = [],
     pub edits: Vec<EditPreview> = [],
     pub truncated: bool = false,
@@ -19,6 +23,8 @@ pub struct EditPreview {
     pub line: u64,
     pub before: str,
     pub after: str,
+    pub beforeClipped: bool = false,
+    pub afterClipped: bool = false,
 }
 
 @derive(std.Json)

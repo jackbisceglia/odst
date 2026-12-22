@@ -13,6 +13,10 @@ pub enum Change {
     Text { text: str },
     PermissionRequested { permission: Permission },
     PermissionAnswered { request: u64, option: str },
+    PermissionWithdrawn { request: u64 },
+    TurnCancelRequested { turn: u64 },
+    TurnCancelled,
     TurnFinished,
     TurnFailed { reason: str },
+    AgentRestarted { reason: str },
 }

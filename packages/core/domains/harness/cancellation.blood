@@ -1,0 +1,41 @@
+namespace odst
+
+priv fn rpc_id(key: std.json.Cursor) -> str fails { std.json.Bad } {
+    if key.kind()? is .Str { return std.json.encode(key.as_str()?) }
+    std.json.encode(key.as_i64()?)
+}
+
+priv fn send_cancelled(mut session: Session, id: str) {
+    queue_json(mut session.stream, """
+        {"jsonrpc":"2.0","id":$id,"result":{"outcome":{"outcome":"cancelled"}}}
+        """)
+}
+
+priv fn withdraw_request(mut session: Session, id: str) fails { ThreadError } {
+    for (number, stored) in session.request_ids.entries() {
+        if stored == id {
+            session.thread.withdraw(number)?
+            let _ = session.request_ids.remove(number)
+            send_cancelled(mut session, id)
+            return
+        }
+    }
+}
+
+priv fn cancel_turn(mut session: Session, turn: u64) -> u64 fails { ThreadError, EngineError } {
+    ready(session)?
+    let .Running { turn: active } = session.status else { fail .StaleTurn }
+    if turn != active { fail .StaleTurn }
+    session.status = .Cancelling { turn }
+    record(mut session.thread, .TurnCancelRequested { turn })
+    let sid = std.json.encode(session.id)
+    queue_json(mut session.stream, """
+        {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":$sid}}
+        """)
+    for (number, id) in session.request_ids.entries() {
+        session.thread.withdraw(number)?
+        send_cancelled(mut session, id)
+    }
+    session.request_ids.clear()
+    session.thread.cursor()
+}

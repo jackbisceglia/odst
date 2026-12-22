@@ -11,7 +11,12 @@ def send(**message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
 
+def update(event, **fields):
+    send(method="session/update", params={"sessionId": "test", "update": {"sessionUpdate": event, **fields}})
+
+
 def ask(request, tool):
+    expected.add(request)
     send(id=request, method="session/request_permission", params={
         "sessionId": "test", "toolCall": tool,
         "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}],
@@ -19,34 +24,91 @@ def ask(request, tool):
 
 
 assert sys.argv[1:] == ["acp"]
+assert "ODST_TOKEN" not in os.environ
 Path("agent.pid").write_text(str(os.getpid()))
 for line in sys.stdin:
     message = json.loads(line)
-    key, method = message["id"], message.get("method")
+    key, method = message.get("id"), message.get("method")
     if method == "initialize":
+        if os.getenv("ODST_TEST_HANG"):
+            time.sleep(30)
         send(id=key, result={"protocolVersion": 1})
     elif method == "session/new":
         send(id=key, result={"sessionId": "test"})
     elif method == "session/prompt":
         prompt = message["params"]["prompt"][0]["text"]
-        if prompt.endswith("corrupt"):
+        task = prompt.splitlines()[-1]
+        turn, expected, cancelling = key, set(), False
+        if task == "corrupt":
             print("{]", flush=True)
             time.sleep(30)
-        elif prompt.endswith("exit"):
+        elif task == "truncated":
+            update("agent_message_chunk", content={"type": "text", "text": "saved"})
+            print('{"id":', end="", flush=True)
+            break
+        elif task == "exit":
             send(id=key, result={"stopReason": "end_turn"})
             break
-        else:
-            turn = key
-            expected = ["first", "second"]
-            send(method="session/update", params={"sessionId": "test", "update": {
-                "sessionUpdate": "tool_call_update", "toolCallId": "log", "rawOutput": "x" * 2**20,
+        elif task == "buffered":
+            update_text = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "saved"}}
+            update_msg = {"method": "session/update", "params": {"sessionId": "test", "update": update_text}}
+            done = {"id": key, "result": {"stopReason": "end_turn"}}
+            print(json.dumps(update_msg) + "\n" + json.dumps(done) + "\n{]", flush=True)
+            time.sleep(30)
+        elif task == "helper":
+            if os.fork() == 0:
+                time.sleep(1)
+                Path("helper-survived").touch()
+                time.sleep(30)
+                os._exit(0)
+            update("agent_message_chunk", content={"type": "text", "text": "before exit"})
+            break
+        elif task == "closed-input":
+            os.close(0)
+            ask(1, {"kind": "read"})
+            time.sleep(30)
+        elif task == "large-edit":
+            prefix = "x" * 4300000 + "\n"
+            ask("large", {"kind": "edit", "content": [
+                {"type": "diff", "path": "big.txt", "oldText": prefix + "old\n", "newText": prefix + "new\n"},
+            ]})
+        elif task == "oversize":
+            update("tool_call_update", toolCallId="huge", rawOutput="x" * (16 * 2**20))
+            time.sleep(30)
+        elif task == "echo":
+            update("agent_message_chunk", content={"type": "text", "text": prompt})
+            send(id=key, result={"stopReason": "end_turn"})
+        elif task == "previews":
+            update("tool_call", toolCallId="mcp", kind="other", title="execute",
+                   rawInput={"code": "tools.demo.describe()", "env": "secret"})
+            ask("first", {"toolCallId": "mcp"})
+            ask("second", {"kind": "think", "title": "subagent", "rawInput": {
+                "agent": "explore", "description": "Find modules", "prompt": "List src files", "token": "secret",
             }})
+        elif task == "withdraw":
+            ask("withdrawn", {"kind": "read"})
+            send(method="$/cancel_request", params={"requestId": "withdrawn"})
+        elif task == "stuck":
+            time.sleep(30)
+        elif task == "handoff":
+            update("tool_call_update", toolCallId="log", rawOutput="x" * 2**20)
             ask("first", {"kind": "edit", "title": "Edit", "content": [
-                {"type": "diff", "path": "a.txt", "oldText": "old", "newText": "new"},
+                {"type": "diff", "path": "a.txt", "oldText": "old\n", "newText": "new\n"},
             ]})
             ask("second", {"kind": "execute", "title": "Test", "rawInput": {"command": "make test"}})
-    else:
-        assert key == expected.pop(0)
-        assert message["result"]["outcome"]["optionId"] == "once"
+        else:
+            raise AssertionError(task)
+    elif method == "session/cancel":
+        assert key is None and message["params"]["sessionId"] == "test"
+        cancelling = True
         if not expected:
-            send(id=turn, result={"stopReason": "end_turn"})
+            send(id=turn, result={"stopReason": "cancelled"})
+    else:
+        expected.remove(key)
+        outcome = message["result"]["outcome"]
+        if cancelling or task == "withdraw":
+            assert outcome == {"outcome": "cancelled"}
+        else:
+            assert outcome == {"outcome": "selected", "optionId": "once"}
+        if not expected:
+            send(id=turn, result={"stopReason": "cancelled" if cancelling else "end_turn"})

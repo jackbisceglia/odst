@@ -6,9 +6,25 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
             std.sys.Stdio.eprintln("Set ODST_TOKEN to a private bearer token.")
             return 1
         }
+        for i in 0..token.len {
+            if token.byte(i) < 0x21 || token.byte(i) > 0x7e {
+                std.sys.Stdio.eprintln("ODST_TOKEN must use visible ASCII characters without spaces.")
+                return 1
+            }
+        }
         let cwd = std.sys.Env.arg(0) ?? ""
-        if !cwd.starts_with("/") {
+        if !cwd.starts_with("/") || std.sys.Env.arg(1).is_some() {
             std.sys.Stdio.eprintln("Usage: odst /absolute/path/to/project")
+            return 1
+        }
+        let directory = std.sys.Fs.stat(cwd) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Cannot access the project directory at $cwd ($kind)")
+                return 1
+            },
+        }
+        if directory.kind != .Dir {
+            std.sys.Stdio.eprintln("Expected a project directory at $cwd")
             return 1
         }
         let port = std.num.parse_u16(std.sys.Env.var("ODST_PORT") ?? "7319") ?? 0
@@ -22,12 +38,20 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
         defer { std.sys.Signals.close(move signals) ?? () }
 
         let options = http.ServeOptions { tick_ms: .Some(20), drain_ms: 250 }
-        provide { odst.Engine.Live(cwd), Api(token) } {
-            std.sys.Stdio.eprintln("ODST listening on http://127.0.0.1:$port")
-            http.serve_on_signals(listener, signals, options, { _ms =>
-                odst.Engine.poll()
-                .Continue
-            })?
+        try {
+            provide { odst.Engine.Live(cwd), Api(token) } {
+                std.sys.Stdio.eprintln("ODST listening on http://127.0.0.1:$port")
+                http.serve_on_signals(listener, signals, options, { _ms =>
+                    odst.Engine.poll()
+                    .Continue
+                })?
+            }
+        } catch {
+            std.sys.IoError { path: "opencode", kind } => {
+                std.sys.Stdio.eprintln("Cannot start opencode in $cwd ($kind). Check PATH and project permissions.")
+                return 1
+            },
+            _ => ?,
         }
         0
     }

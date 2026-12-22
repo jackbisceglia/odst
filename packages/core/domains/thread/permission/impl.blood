@@ -12,6 +12,17 @@ pub fn Thread.ask(mut thread: Thread, move permission: Permission) -> u64 fails 
     request
 }
 
+pub fn Thread.withdraw(mut thread: Thread, request: u64) fails { ThreadError } {
+    for i in 0..thread.pending.len() {
+        if thread.pending[i] == request {
+            let _ = thread.pending.try_remove(i)
+            record(mut thread, .PermissionWithdrawn { request })
+            return
+        }
+    }
+    fail .StaleRequest
+}
+
 pub fn Thread.answer(mut thread: Thread, request: u64, option: str) fails { ThreadError } {
     for i in 0..thread.pending.len() {
         if thread.pending[i] != request { continue }

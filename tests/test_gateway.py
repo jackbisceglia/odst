@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = [sys.executable, ROOT / "packages/cli/odst_cli.py"]
 
 
-class GatewayTest(unittest.TestCase):
+class GatewayCase(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -27,23 +27,33 @@ class GatewayTest(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
         self.env = {"PATH": work.name, "ODST_PORT": str(self.port), "ODST_TOKEN": "test"}
+
+    def start_gateway(self):
         gateway = subprocess.Popen([ROOT / "odst", self.project], env=self.env)
         self.addCleanup(gateway.wait, timeout=3)
         self.addCleanup(gateway.terminate)
         self.wait_for(lambda: self.get("/events/0") == [])
 
-    def get(self, path):
+    def request(self, path, data=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
         try:
-            conn.request("GET", path, headers={"Authorization": "Bearer test"})
+            headers = {"Authorization": "Bearer test", "Content-Type": "application/json"}
+            if data is None:
+                conn.request("GET", path, headers=headers)
+            else:
+                conn.request("POST", path, json.dumps(data), headers)
             response = conn.getresponse()
-            self.assertEqual(response.status, 200)
-            return json.loads(response.read())
+            body = response.read()
+            self.assertEqual(response.status, 200 if data is None else 202, body[:256])
+            return json.loads(body)
         finally:
             conn.close()
 
-    def wait_for(self, check):
-        deadline = time.monotonic() + 4
+    def get(self, path):
+        return self.request(path)
+
+    def wait_for(self, check, timeout=5):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 if check():
@@ -51,10 +61,10 @@ class GatewayTest(unittest.TestCase):
             except ConnectionRefusedError:
                 pass
             time.sleep(0.02)
-        self.fail("Gateway did not reach the expected state within four seconds")
+        self.fail(f"Gateway did not reach the expected state within {timeout} seconds")
 
     def cli(self, *args, status=0):
-        result = subprocess.run([*CLI, *args], env=self.env, capture_output=True, text=True, timeout=5)
+        result = subprocess.run([*CLI, *args], env=self.env, capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout + result.stderr
 
@@ -65,6 +75,38 @@ class GatewayTest(unittest.TestCase):
         except ProcessLookupError:
             return True
         return False
+
+
+class StartupTest(GatewayCase):
+    def test_startup_timeout_reaps_the_agent_and_explains_the_failure(self):
+        self.env["ODST_TEST_HANG"] = "1"
+        self.start_gateway()
+        self.assertIn("Starting", self.cli("status"))
+        self.wait_for(lambda: "Offline" in self.get("/status"), timeout=19)
+        self.assertTrue(self.reaped())
+        self.assertIn("startup timed out", self.cli("watch", status=1))
+
+    def test_invalid_server_configuration(self):
+        for env, project, message in (
+            ({"ODST_TOKEN": "bad token"}, self.project, "ODST_TOKEN"),
+            ({"ODST_TOKEN": "é"}, self.project, "ODST_TOKEN"),
+            ({"ODST_PORT": "0"}, self.project, "ODST_PORT"),
+            ({}, self.project / "absent", "project directory"),
+            ({}, self.project / "opencode", "project directory"),
+            ({"PATH": str(self.project / "absent")}, self.project, "Cannot start opencode"),
+        ):
+            with self.subTest(message=message):
+                result = subprocess.run([ROOT / "odst", project], env={**self.env, **env},
+                                        capture_output=True, text=True, timeout=2)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+
+class GatewayTest(GatewayCase):
+    def setUp(self):
+        super().setUp()
+        self.start_gateway()
+        self.wait_for(lambda: self.get("/status") == "Idle")
 
     def test_handoff_after_a_large_tool_update(self):
         sender = subprocess.Popen([*CLI, "send", "handoff"], env=self.env, stdout=subprocess.DEVNULL)
@@ -93,3 +135,89 @@ class GatewayTest(unittest.TestCase):
         self.cli("send", "exit")
         self.wait_for(self.reaped)
         self.assertEqual(self.get("/events/1"), [{"number": 2, "change": "TurnFinished"}])
+
+    def test_truncated_output_keeps_the_previous_complete_message(self):
+        output = self.cli("send", "truncated", status=1)
+        self.assertIn("saved", output)
+        self.assertIn("Incomplete JSON frame", output)
+
+    def test_mcp_and_subagent_details_in_live_and_pending_views(self):
+        output = self.project / "live"
+        with output.open("w") as log, subprocess.Popen(
+            [*CLI, "send", "previews"], env=self.env, stdout=log, stderr=subprocess.PIPE, text=True
+        ) as sender:
+            try:
+                self.wait_for(lambda: "answer 3 once" in output.read_text())
+                pending = self.cli("pending")
+                self.assertIn("Running turn 1", self.cli("status"))
+                self.assertIn("409", self.cli("cancel", "2", status=1))
+                self.assertIn("Turn cancelled", self.cli("cancel"))
+                _, error = sender.communicate(timeout=3)
+            finally:
+                if sender.poll() is None:
+                    sender.kill()
+            self.assertEqual(sender.returncode, 130, error)
+        for text in (pending, output.read_text()):
+            for detail in ("tools.demo.describe()", "explore", "Find modules", "List src files"):
+                self.assertIn(detail, text)
+        self.assertEqual(self.get("/permissions"), [])
+        events = self.get("/events/0")
+        self.assertNotIn("secret", json.dumps(events))
+        self.assertEqual(events[-1]["change"], "TurnCancelled")
+        self.assertEqual(self.get("/status"), "Idle")
+        self.assertIn("409", self.cli("answer", "2", "once", status=1))
+        self.assertEqual(self.cli("send", "echo"), "echo\n")
+
+    def test_withdrawal_is_replayed_and_cannot_be_answered(self):
+        self.assertIn("#2 withdrawn", self.cli("send", "withdraw"))
+        self.assertEqual(self.get("/permissions"), [])
+        self.assertIn("409", self.cli("answer", "2", "once", status=1))
+        self.assertEqual(self.get("/events/2")[0]["change"], {"PermissionWithdrawn": {"request": 2}})
+
+    def test_broken_pipe_has_an_actionable_error(self):
+        self.request("/turns", {"prompt": "closed-input"})
+        self.wait_for(lambda: self.get("/permissions"))
+        self.assertIn("Agent closed its input", self.cli("answer", "2", "once", status=1))
+        self.assertTrue(self.reaped())
+
+    def test_valid_prefix_survives_a_malformed_frame_and_watch_reports_offline(self):
+        self.assertEqual(self.cli("send", "buffered"), "saved\n")
+        self.wait_for(self.reaped)
+        replay = self.cli("watch", status=1)
+        self.assertIn("saved", replay)
+        self.assertIn("Agent offline. Invalid JSON frame", replay)
+        self.assertIn("Invalid JSON frame", self.cli("pending", status=1))
+        self.assertIn("Invalid JSON frame", self.cli("status", status=1))
+
+    def test_agent_exit_is_seen_even_if_a_helper_holds_stdout_open(self):
+        output = self.cli("send", "helper", status=1)
+        self.assertIn("before exit", output)
+        self.assertIn("Agent disconnected", output)
+        self.assertTrue(self.reaped())
+        time.sleep(1)
+        self.assertFalse((self.project / "helper-survived").exists())
+
+    def test_large_permission_keeps_only_the_change(self):
+        self.request("/turns", {"prompt": "large-edit"})
+        self.wait_for(lambda: self.get("/permissions"))
+        self.assertIn("big.txt:2\n  - old\n  + new", self.cli("pending"))
+        self.assertLess(len(json.dumps(self.get("/events/0"))), 1024)
+        self.cli("answer", "2", "once")
+
+    def test_oversize_restarts_without_retrying_the_task(self):
+        output = self.cli("send", "oversize", "--result", "stay brief", status=1)
+        self.assertIn("exceeded 16 MiB", output)
+        self.assertIn("fresh OpenCode session", output)
+        self.wait_for(lambda: self.get("/status") == "Idle")
+        events = self.get("/events/0")
+        self.assertEqual(len(events), 3)
+        self.assertIn("AgentRestarted", events[-1]["change"])
+        self.assertIn("stay brief\n\necho", self.cli("send", "echo"))
+        self.assertEqual(self.cli("send", "echo"), "echo\n")
+
+    def test_unresponsive_agent_is_stopped_after_cancel(self):
+        self.request("/turns", {"prompt": "stuck"})
+        self.assertIn("did not acknowledge", self.cli("cancel", "1", status=1))
+        self.wait_for(lambda: self.get("/status") == "Idle")
+        self.assertIn("409", self.cli("cancel", "1", status=1))
+        self.assertIn("reply when finished", self.cli("send", "echo"))

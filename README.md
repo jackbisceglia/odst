@@ -4,7 +4,7 @@ Lightweight multi-harness orchestration, written in [Blood](https://blood-lang.o
 
 The first experiment is a handoff. Ask OpenCode to do something, close the
 terminal while it waits for permission, then answer from another client.
-The engine owns one thread and one OpenCode session in a single checkout.
+The engine owns one thread and runs one OpenCode session at a time in a single checkout.
 
 ## Packages
 
@@ -81,16 +81,44 @@ odst-cli watch           # replay from the start, then follow
 ```
 
 Another terminal can use the same commands with the same `ODST_TOKEN`.
-Only one answer is accepted per request. If more requests are open, `answer`
-prints them and returns to the shell. Otherwise it follows the turn.
-Use `watch --after 2` for events after event 2. Replay marks closed requests.
-Ctrl-C detaches the client. Run `kill "$gateway"` in the original shell to
-stop the server.
+Only one answer is accepted per request. If other requests were already open,
+`answer` shows the ones still pending and returns to the shell. Otherwise it
+follows the original turn through completion, failure or cancellation. OpenCode
+can keep another request open after a rejection. Check `pending` before leaving.
+Withdrawn requests close immediately. Replay marks closed requests.
 
-When OpenCode provides them, the client shows the command and working directory
-or a preview of the proposed edits. Previews cover up to eight files and 4 KiB
-per side of each edit. Check the full operation before approving a truncated
-preview. Commands and previews are part of the in-memory transcript.
+Previews can show commands and working directories, proposed edits, MCP code
+and subagent instructions. The CLI escapes control characters and backslashes.
+For example, a newline appears as `\n` and a literal backslash followed by n as
+`\\n`. Diffs mark missing final newlines. Previews cover up to eight files and
+4 KiB per text field or side of an edit. Review the full operation if details
+are missing or truncated. The transcript includes these previews, which may
+contain sensitive data.
+
+## Check or stop a turn
+
+```sh
+odst-cli status          # e.g. Running turn 1
+odst-cli watch --after 2 # replay events after event 2 and keep following
+odst-cli cancel 1        # stop only turn 1
+```
+
+Ctrl-C detaches the client. `cancel` without a number looks up the active turn
+and sends its number, so a delayed request cannot stop a newer turn. ODST closes
+pending approvals and waits for OpenCode to finish cancelling. A client following
+the cancelled turn exits with code 130. To stop the gateway itself, run
+`kill "$gateway"` in the original shell.
+
+The gateway gives OpenCode 15 seconds to start. Ordinary work and approval waits
+have no timeout. If OpenCode ignores cancellation for 3 seconds or sends a
+message larger than 16 MiB during a turn, ODST stops its process group and starts
+a fresh session. The thread retains its transcript and standing result instruction.
+The new session receives that instruction with your next prompt. It has no prior
+conversation context. ODST never retries the interrupted work automatically.
+
+If the agent exits, startup fails or the protocol breaks, `status` and `watch`
+report why the agent is offline. You can still replay events until the gateway
+stops. Start a new gateway with a fresh token to continue.
 
 ## Inside core
 
@@ -100,6 +128,20 @@ without HTTP. A Blood host provides `odst.Engine.Live(cwd)` and calls
 Leaving that scope stops the agent. Run `blood test --release packages/core`
 to test core on its own.
 
+The [HTTP contract](packages/server/contract.blood) exposes six routes. Successful
+writes return the latest event number. Use that number to follow new events.
+
+| Request | Purpose |
+| --- | --- |
+| `GET /status` | Read the agent state and active turn number, if any. |
+| `POST /turns` | Send `{"prompt":"Read README.md"}` with an optional first-turn `outputPrompt`. |
+| `POST /turns/{turn}/cancel` | Stop the turn identified by its start event number. |
+| `GET /events/{after}` | Read all events after a cursor, starting at zero. |
+| `GET /permissions` | Read open permission requests. |
+| `POST /permissions/{request}` | Select an offered option, for example `{"option":"once"}`. |
+
+The core contracts describe the state behind these routes.
+
 - [Result](packages/core/domains/result/contract.blood) defines the text instruction.
 - [Thread](packages/core/domains/thread/contract.blood) holds the conversation state and defines its errors.
   - [Event](packages/core/domains/thread/event/contract.blood) lists the changes a client can replay.
@@ -108,13 +150,18 @@ to test core on its own.
 ## Limits of the experiment
 
 The gateway listens on `127.0.0.1:7319` by default. Each request needs
-`Authorization: Bearer <ODST_TOKEN>`. Set `ODST_PORT` to change
-the port. For a second device, the client accepts an HTTPS origin in `ODST_URL`
-behind a private proxy such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+`Authorization: Bearer <ODST_TOKEN>`. Use a random token containing only visible
+ASCII characters without spaces. Set `ODST_PORT` to a port from 1 through 65535.
+For a second device, expose the gateway at the root of a private HTTPS origin
+using a proxy such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+Set `ODST_URL` on the client to that origin without a path, query or credentials.
+It takes precedence over `ODST_PORT`. Plain HTTP is limited to loopback.
 Restrict access to yourself. Anyone with access and the token can prompt the
 agent and approve its tools.
 
-Events live in memory until shutdown. Start each server with a fresh token and
-discard old request numbers and cursors. Restarting creates a fresh thread.
+Events live in memory until shutdown. Keep experimental threads short because a
+full replay returns the entire transcript. Start each server with a fresh token
+and discard old turn numbers, request numbers and cursors. Restarting the
+gateway creates a fresh thread.
 Other harnesses, persistence and tool-based results are still
 [design ideas](docs/brainstorm.md).

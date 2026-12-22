@@ -1,4 +1,4 @@
 Package {
     name: "odst"
-    caps: [.Process, .Env]
+    caps: [.Process, .Env, .Clock]
 }

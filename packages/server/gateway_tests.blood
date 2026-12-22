@@ -18,6 +18,13 @@ priv layer TestEngine: odst.Engine {
 
     fn permissions() -> Vec<odst.Event> { [] }
 
+    fn status() -> odst.EngineStatus { .Running { turn: 1 } }
+
+    fn cancel(turn: u64) -> u64 fails { odst.ThreadError } {
+        if turn != 1 { fail .StaleTurn }
+        4
+    }
+
     fn answer(request: u64, option: str) -> u64 fails { odst.ThreadError } {
         if request != 2 { fail .StaleRequest }
         if option != "once" { fail .InvalidChoice }
@@ -25,6 +32,21 @@ priv layer TestEngine: odst.Engine {
     }
 
     fn poll() {}
+}
+
+test "status and cancellation are authenticated and scoped to a turn" {
+    provide { TestEngine, Api("test") } {
+        assert http.call_req(http.TestReq.get("/status")).header("WWW-Authenticate") == .Some("Bearer")
+        let status = http.call_req(http.TestReq.get("/status").bearer("test"))
+        assert status.body_text()? == r#"{"Running":{"turn":1}}"#
+        assert status.header("Cache-Control") == .Some("no-store")
+        assert http.call_req(http.TestReq.post("/turns/1/cancel")).status == 401
+        let accepted = http.call_req(http.TestReq.post("/turns/1/cancel").bearer("test"))
+        assert accepted.status == 202 && accepted.body_text()? == "4"
+        assert http.call_req(http.TestReq.post("/turns/2/cancel").bearer("test")).status == 409
+        assert http.call_req(http.TestReq.post("/turns/wrong/cancel").bearer("test")).status == 400
+        assert http.call_req(http.TestReq.post("/permissions/0").bearer("test")).status == 400
+    }
 }
 
 test "HTTP clients authenticate, submit a turn and replay events" {

@@ -104,6 +104,22 @@ test "edit previews isolate changes in existing and new files" {
     assert p.edits[1].path == "b" && p.edits[1].before.is_empty() && p.edits[1].after == "created"
 }
 
+test "tool details are bounded, only keyed by a real ID, and replaceable" {
+    let session = connected()?
+    remember_tool(mut session, std.json.Cursor.new(r#"{"toolCallId":"","rawInput":{"command":"wrong"}} "#))?
+    assert session.previews.is_empty()
+    assert preview(session, std.json.Cursor.new("{}"))?.command.is_empty()
+    remember_tool(mut session, std.json.Cursor.new("""
+        {"toolCallId":"id","rawInput":{"code":"tools.describe()","env":"private"}}
+        """))?
+    let saved = preview(session, std.json.Cursor.new(r#"{"toolCallId":"id"}"#))?
+    assert saved.code == "tools.describe()" && !std.json.encode(saved).contains("private")
+    let cleared = preview(session, std.json.Cursor.new(r#"{"toolCallId":"id","rawInput":{}}"#))?
+    assert cleared.code.is_empty()
+    let replaced = preview(session, std.json.Cursor.new(r#"{"toolCallId":"id","rawInput":{"command":"pwd","cwd":""}}"#))?
+    assert replaced.code.is_empty() && replaced.cwd == "/work"
+}
+
 test "large edits start at the change and truncate on UTF-8 boundaries" {
     let session = connected()?
     let text = ""
@@ -115,4 +131,66 @@ test "large edits start at the change and truncate on UTF-8 boundaries" {
         """))?
     assert p.truncated && p.edits[0].line == 2
     assert p.edits[0].before == "old" && p.edits[0].after.len == 4095
+}
+
+test "a withdrawn request closes only the matching typed ID" {
+    let session = connected()?
+    let _ = start_turn(mut session, "read", .None)?
+    for id in ["7", r#""7""#] {
+        receive(mut session, std.json.Cursor.new("""
+            {"method":"session/request_permission","id":$id,"params":{
+                "sessionId":"demo","toolCall":{"kind":"read"},
+                "options":[{"optionId":"once","name":"Allow"}]}}
+            """))?
+    }
+    let cancel = r#"{"method":"$/cancel_request","params":{"requestId":7}}"#
+    receive(mut session, std.json.Cursor.new(cancel))?
+    receive(mut session, std.json.Cursor.new(cancel))?
+    assert session.thread.cursor() == 4
+    assert session.thread.permissions()[0].number == 3
+    assert session.thread.events_after(3)?[0].change is .PermissionWithdrawn { request: 2 }
+    assert session.stream.out.to_str()?.contains(r#""id":7,"result":{"outcome":{"outcome":"cancelled"}}"#)
+    assert (answer_permission(mut session, 2, "once") catch { ThreadError.StaleRequest => 0, _ => ? }) == 0
+    assert answer_permission(mut session, 3, "once")? == 5
+}
+
+test "cancellation closes open permissions and waits for the matching prompt" {
+    let session = connected()?
+    let turn = start_turn(mut session, "read", .None)?
+    ask_to_read(mut session)?
+    assert (cancel_turn(mut session, 2) catch { ThreadError.StaleTurn => 0, _ => ? }) == 0
+    assert cancel_turn(mut session, turn)? == 4
+    assert session.status is .Cancelling { turn: 1 }
+    assert session.stream.out.to_str()?.contains(r#""method":"session/cancel","params":{"sessionId":"demo"}"#)
+    assert session.stream.out.to_str()?.contains(r#""id":"read-1","result":{"outcome":{"outcome":"cancelled"}}"#)
+    session.stream.out.clear()
+    ask_to_read(mut session)?
+    assert session.stream.out.to_str()?.contains("cancelled")
+    assert session.thread.permissions().is_empty() && session.request_ids.is_empty()
+    assert (start_turn(mut session, "too early", .None) catch { ThreadError.Busy => 0, _ => ? }) == 0
+    receive(mut session, std.json.Cursor.new(r#"{"id":3,"result":{"stopReason":"cancelled"}}"#))?
+    assert session.thread.events_after(4)?[0].change is .TurnCancelled
+    assert start_turn(mut session, "next", .None)? == 6
+    assert (cancel_turn(mut session, turn) catch { ThreadError.StaleTurn => 0, _ => ? }) == 0
+    assert session.status is .Running { turn: 6 }
+}
+
+test "an empty option list cannot leave a turn waiting on the user" {
+    let session = connected()?
+    let _ = start_turn(mut session, "read", .None)?
+    receive(mut session, std.json.Cursor.new("""
+        {"method":"session/request_permission","id":8,"params":{
+            "sessionId":"demo","toolCall":{},"options":[]}}
+        """))?
+    assert session.thread.permissions().is_empty()
+    assert session.stream.out.to_str()?.contains(r#""id":8,"result":{"outcome":{"outcome":"cancelled"}}"#)
+}
+
+test "a blank result and an empty session ID fail before the first prompt" {
+    let session = connected()?
+    assert (start_turn(mut session, "hi", .Some("  ")) catch { ThreadError.EmptyResult => 0, _ => ? }) == 0
+    assert session.thread.cursor() == 0
+    let empty = new_session("/work")
+    receive(mut empty, std.json.Cursor.new(r#"{"id":2,"result":{"sessionId":""}}"#))?
+    assert empty.status is .Offline { .. }
 }

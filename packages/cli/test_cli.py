@@ -16,6 +16,35 @@ def response(status, body, retry=""):
 @patch.dict("os.environ", {"ODST_TOKEN": "test"}, clear=True)
 class ClientTest(unittest.TestCase):
     @patch("odst_cli.request")
+    def test_answer_does_not_follow_a_newer_turn(self, request):
+        later = {"number": 6, "change": {"PermissionRequested": {"permission": {}}}}
+        request.side_effect = [3, [later], [
+            {"number": 4, "change": {"TurnFailed": {"reason": "original error"}}},
+            {"number": 5, "change": {"TurnStarted": {"prompt": "new turn"}}},
+            later,
+        ]]
+        with patch("sys.argv", ["odst-cli", "answer", "2", "once"]), patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(SystemExit) as exit:
+                odst_cli.main()
+        self.assertEqual(exit.exception.code, 1)
+        self.assertIn("original error", err.getvalue())
+        request.assert_called_with("/events/3")
+
+    def test_commands_and_file_endings_are_unambiguous(self):
+        self.assertEqual(odst_cli.label("a\nb"), r"a\nb")
+        self.assertEqual(odst_cli.label(r"a\nb"), r"a\\nb")
+        self.assertEqual(odst_cli.label("\r\x1b\u202e"), r"\r\x1b\u202e")
+        edit = {"path": "file", "line": 2, "before": "same\n", "after": "same"}
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            odst_cli.show_edit(edit)
+        self.assertEqual(output.getvalue(), "  file:2\n  - same\n  + same\n    \\ No newline at end of file\n")
+
+    def test_generic_approval_warns_when_details_are_missing(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            odst_cli.show_permission(2, {"action": "other", "title": "execute", "options": []}, True)
+        self.assertIn("No operation details", output.getvalue())
+
+    @patch("odst_cli.request")
     def test_answer_shows_the_other_open_request_even_before_its_cursor(self, request):
         permission = {
             "action": "execute", "title": "Build", "cwd": "/work", "command": "make test",
@@ -92,3 +121,51 @@ class ClientTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "HTTP 503 agent exited"):
             odst_cli.request("/permissions/2", {"option": "once"})
         conn.request.assert_called_once()
+
+    def test_invalid_configuration_fails_before_connecting(self):
+        for key, values in (
+            ("ODST_URL", ["https://", "http://remote", "https://user:pw@host", "https://host:abc", "https://a..b",
+                          "https://host:", "https://host:0", "https://host:65536", "https://[::",
+                          "https://host/odst", "https://host?q", "https://host#frag", "https://host\n"]),
+            ("ODST_PORT", ["", "abc", "0", "65536", "-5"]),
+            ("ODST_TOKEN", ["", "space here", "line\nbreak", "é", "tab\t"]),
+        ):
+            for value in values:
+                with self.subTest(key=key, value=value), patch.dict("os.environ", {key: value}):
+                    with self.assertRaisesRegex(SystemExit, key):
+                        odst_cli.request("/status")
+
+    def test_https_and_loopback_origins_ignore_the_default_port(self):
+        for origin in ("http://localhost:8080", "http://[::1]:8080/", "https://private.example/"):
+            with patch.dict("os.environ", {"ODST_URL": origin, "ODST_PORT": "invalid"}):
+                self.assertEqual(odst_cli.gateway_url().geturl(), origin)
+
+    @patch("http.client.HTTPConnection")
+    def test_invalid_gateway_response_is_an_actionable_error(self, connection):
+        conn = connection.return_value
+        conn.getresponse.return_value = response(200, "<html>not a gateway</html>")
+        with self.assertRaisesRegex(SystemExit, "ODST_URL"):
+            odst_cli.request("/status")
+
+    @patch("http.client.HTTPConnection")
+    def test_cancel_and_answer_do_not_retry_a_gateway_restart(self, connection):
+        conn = connection.return_value
+        conn.getresponse.return_value = response(503, "Starting agent", retry="1")
+        for path in ("/turns/1/cancel", "/permissions/2"):
+            with self.assertRaisesRegex(SystemExit, "503"):
+                odst_cli.request(path, {})
+        self.assertEqual(conn.request.call_count, 2)
+
+    @patch("odst_cli.request")
+    def test_cancel_does_not_claim_a_completed_turn_was_cancelled(self, request):
+        request.side_effect = [{"Running": {"turn": 4}}, 5, [{"number": 6, "change": "TurnFinished"}]]
+        with patch("sys.argv", ["odst-cli", "cancel"]), patch("sys.stdout", new_callable=io.StringIO):
+            with self.assertRaisesRegex(SystemExit, "finished before cancellation"):
+                odst_cli.main()
+        self.assertEqual(request.call_args_list[1].args, ("/turns/4/cancel", {}))
+
+    def test_diff_uses_lf_and_does_not_mark_clipped_text_as_eof(self):
+        edit = {"path": "a", "line": 3, "before": "a\rb\u2028c\n", "after": "abc", "afterClipped": True}
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            odst_cli.show_edit(edit)
+        self.assertEqual(output.getvalue(), "  a:3\n  - a\\rb\\u2028c\n  + abc\n")

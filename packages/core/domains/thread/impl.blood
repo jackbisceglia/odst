@@ -10,11 +10,13 @@ pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<
     let first = thread.history.is_empty()
     if output_prompt is .Some(instruction) {
         if !first { fail .ResultAlreadySet }
+        if instruction.trim().is_empty() { fail .EmptyResult }
         thread.result = Result { instruction }
     }
+    let new_context = first || thread.history[thread.cursor() - 1].change is .AgentRestarted { .. }
     thread.status = .Running
     record(mut thread, .TurnStarted { prompt: prompt.clone() })
-    if first { thread.result.initial_prompt(prompt) } else { prompt.clone() }
+    if new_context { thread.result.initial_prompt(prompt) } else { prompt.clone() }
 }
 
 pub fn Thread.text(mut thread: Thread, move chunk: str) fails { ThreadError } {
@@ -23,11 +25,16 @@ pub fn Thread.text(mut thread: Thread, move chunk: str) fails { ThreadError } {
 }
 
 pub fn Thread.finish(mut thread: Thread, move error: Option<str>) fails { ThreadError } {
+    let change: Change = match move error {
+        .Some(message) => .TurnFailed { reason: message },
+        .None => .TurnFinished,
+    }
+    end_turn(mut thread, move change)?
+}
+
+priv fn end_turn(mut thread: Thread, move change: Change) fails { ThreadError } {
     if thread.status != .Running { fail .NoTurn }
     thread.status = .Idle
     thread.pending.clear()
-    match move error {
-        .Some(message) => record(mut thread, .TurnFailed { reason: message }),
-        .None => record(mut thread, .TurnFinished),
-    }
+    record(mut thread, move change)
 }

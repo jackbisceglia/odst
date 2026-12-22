@@ -6,6 +6,7 @@ priv const PREVIEW_FILES: u64 = 8
 // A permission request may contain just the ID of an earlier tool call.
 priv fn remember_tool(mut session: Session, tool: std.json.Cursor) fails { std.json.Bad } {
     let .Some(id) = tool.opt_str("toolCallId")? else { return }
+    if id.is_empty() { return }
     let status = tool.str_or("status", "")?
     if status == "completed" || status == "failed" {
         let _ = session.previews.remove(id)
@@ -17,18 +18,23 @@ priv fn remember_tool(mut session: Session, tool: std.json.Cursor) fails { std.j
 
 priv fn preview(session: Session, tool: std.json.Cursor) -> Permission fails { std.json.Bad } {
     let id = tool.str_or("toolCallId", "")?
-    let p = session.previews.lookup(id) ?? Permission {
+    let previous: Option<Permission> = if id.is_empty() { .None } else { session.previews.lookup(id) }
+    let p = previous ?? Permission {
         action: "other", title: "Permission requested", options: [],
     }
     p.action = tool.str_or("kind", p.action)?
     if tool.opt_str("title")? is .Some(title) { p.title = bounded(title, mut p.truncated) }
     if tool.opt_field("rawInput")? is .Some(input) {
-        p.command = ""
+        p.command = bounded(input_text(input, "command"), mut p.truncated)
+        p.code = bounded(input_text(input, "code"), mut p.truncated)
+        p.agent = bounded(input_text(input, "agent"), mut p.truncated)
+        p.description = bounded(input_text(input, "description"), mut p.truncated)
+        p.prompt = bounded(input_text(input, "prompt"), mut p.truncated)
         p.cwd = ""
-        if input_text(input, "command") is .Some(command) {
-            p.command = bounded(command, mut p.truncated)
-            let cwd = input_text(input, "cwd") ?? (input_text(input, "workdir") ?? session.cwd.clone())
-            p.cwd = bounded(cwd, mut p.truncated)
+        if !p.command.is_empty() {
+            let cwd = input_text(input, "cwd")
+            if cwd.is_empty() { cwd = input_text(input, "workdir") }
+            p.cwd = bounded(if cwd.is_empty() { session.cwd.clone() } else { cwd }, mut p.truncated)
         }
     }
     if tool.opt_field("locations")? is .Some(locations) {
@@ -49,8 +55,8 @@ priv fn preview(session: Session, tool: std.json.Cursor) -> Permission fails { s
     p
 }
 
-priv fn input_text(input: std.json.Cursor, key: str) -> Option<str> {
-    input.opt_str(key) ?? .None
+priv fn input_text(input: std.json.Cursor, key: str) -> str {
+    input.str_or(key, "") ?? ""
 }
 
 priv fn bounded(text: view str, mut truncated: bool) -> str {
@@ -74,9 +80,12 @@ priv fn edit_preview(diff: std.json.Cursor, mut truncated: bool) -> EditPreview 
         truncated = true
     }
     let tail = unchanged_tail(old, new, start)
-    let before = bounded(old[start..old.len - tail], mut truncated)
-    let after = bounded(new[start..new.len - tail], mut truncated)
-    EditPreview { path, line, before, after }
+    let beforeClipped = false
+    let afterClipped = false
+    let before = bounded(old[start..old.len - tail], mut beforeClipped)
+    let after = bounded(new[start..new.len - tail], mut afterClipped)
+    if beforeClipped || afterClipped { truncated = true }
+    EditPreview { path, line, before, after, beforeClipped, afterClipped }
 }
 
 priv fn unchanged_tail(old: str, new: str, start: u64) -> u64 {

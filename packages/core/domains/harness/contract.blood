@@ -3,9 +3,20 @@ namespace odst
 pub service Engine {
     fn start(prompt: str, output_prompt: Option<str>) -> u64 fails { ThreadError, EngineError }
     fn answer(request: u64, option: str) -> u64 fails { ThreadError, EngineError }
+    fn cancel(turn: u64) -> u64 fails { ThreadError, EngineError }
+    fn status() -> EngineStatus
     fn events_after(after: u64) -> Vec<Event> fails { ThreadError }
     fn permissions() -> Vec<Event>
     fn poll()
+}
+
+@derive(std.Json)
+pub enum EngineStatus {
+    Starting,
+    Idle,
+    Running { turn: u64 },
+    Cancelling { turn: u64 },
+    Offline { reason: str },
 }
 
 pub enum EngineError {

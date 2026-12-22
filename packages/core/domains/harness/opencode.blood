@@ -4,10 +4,9 @@ priv struct Session {
     thread: Thread,
     cwd: str,
     id: str = "",
-    prompt_id: Option<u64> = .None,
+    status: EngineStatus = .Starting,
     request_ids: Map<u64, str>,
     previews: Map<str, Permission> = Map.new(),
-    offline: Option<str> = .None,
     stream: JsonStream,
 }
 
@@ -40,7 +39,7 @@ priv fn new_session(cwd: str) -> Session {
 priv fn send_prompt(mut session: Session, prompt: str) {
     // IDs 1 and 2 belong to initialize and session/new.
     let id = session.thread.cursor() + 2
-    session.prompt_id = .Some(id)
+    session.status = .Running { turn: session.thread.cursor() }
     let session_id = std.json.encode(session.id)
     let text = std.json.encode(prompt)
     let params = """
@@ -56,42 +55,57 @@ priv fn send_answer(mut session: Session, id: str, option: str) {
         """)
 }
 
-priv fn poll_session(mut session: Session, mut child: std.sys.IoChild) {
+priv fn poll_session(mut session: Session, mut child: std.sys.IoChild) -> StreamEnd {
     try {
-        let lines = poll_json(mut session.stream, mut child)?
-        for line in lines {
+        let batch = poll_json(mut session.stream, mut child)?
+        for line in batch.messages {
             receive(mut session, std.json.Cursor.new(line))?
-            if session.offline.is_some() { break }
+            if session.status is .Offline { .. } { return .Open }
         }
+        move batch.end
     } catch {
-        std.sys.IoError { path, .. } => disconnect(mut session, path),
-        std.json.Bad { .. } => disconnect(mut session, "Invalid ACP message"),
-        ThreadError.NoTurn => disconnect(mut session, "No active turn for ACP message"),
+        std.sys.IoError { kind, path } => .Disconnected { reason: "Agent I/O failed ($path, $kind)" },
+        std.json.Bad { .. } => .Disconnected { reason: "Invalid ACP message" },
+        ThreadError.NoTurn => .Disconnected { reason: "No active turn for ACP message" },
         ThreadError.EmptyPrompt | ThreadError.ResultAlreadySet | ThreadError.Busy |
-        ThreadError.StaleRequest | ThreadError.InvalidChoice | ThreadError.UnknownCursor =>
-            disconnect(mut session, "Unexpected agent state"),
+        ThreadError.EmptyResult | ThreadError.StaleTurn | ThreadError.StaleRequest |
+        ThreadError.InvalidChoice | ThreadError.UnknownCursor =>
+            .Disconnected { reason: "Unexpected agent state" },
+    }
+}
+
+priv fn prompt_id(session: Session) -> Option<u64> {
+    match session.status {
+        .Running { turn } | .Cancelling { turn } => .Some(turn + 2),
+        _ => .None,
     }
 }
 
 priv fn disconnect(mut session: Session, reason: str) {
-    session.offline = .Some(reason.clone())
-    if session.prompt_id.is_some() { finish(mut session, .Some(reason.clone())) ?? () }
+    if prompt_id(session).is_some() { finish(mut session, .Some(reason.clone())) ?? () }
+    session.status = .Offline { reason: reason.clone() }
 }
 
 priv fn finish(mut session: Session, move error: Option<str>) fails { ThreadError } {
     session.thread.finish(move error)?
+    clear_turn(mut session)
+}
+
+priv fn clear_turn(mut session: Session) {
     session.request_ids.clear()
     session.previews.clear()
-    session.prompt_id = .None
+    session.status = .Idle
 }
 
 priv fn receive(mut session: Session, msg: std.json.Cursor) fails { std.json.Bad, ThreadError } {
     if msg.opt_str("method")? is .Some(method) {
         if method == "session/update" {
             update(mut session, msg.field("params")?)?
+        } else if method == "$/cancel_request" {
+            let key = msg.field("params")?.field("requestId")?
+            withdraw_request(mut session, rpc_id(key)?)?
         } else if msg.opt_field("id")? is .Some(key) {
-            // Preserve string and numeric JSON-RPC IDs.
-            let id = std.bytes.to_str(key.raw()?) ?? "null"
+            let id = rpc_id(key)?
             if method == "session/request_permission" {
                 permission(mut session, msg.field("params")?, move id)?
             } else {
@@ -106,7 +120,7 @@ priv fn receive(mut session: Session, msg: std.json.Cursor) fails { std.json.Bad
     let id = msg.field("id")?.as_u64()?
     if msg.opt_field("error")? is .Some(err) {
         let reason = err.field("message")?.as_str()?
-        if session.prompt_id == .Some(id) {
+        if prompt_id(session) == .Some(id) {
             finish(mut session, .Some(reason))?
         } else if id == 1 || id == 2 {
             disconnect(mut session, reason)
@@ -114,7 +128,7 @@ priv fn receive(mut session: Session, msg: std.json.Cursor) fails { std.json.Bad
         return
     }
     let result = msg.field("result")?
-    if id == 1 {
+    if id == 1 && session.status is .Starting {
         if result.field("protocolVersion")?.as_u64()? != 1 {
             disconnect(mut session, "Unsupported ACP version")
             return
@@ -124,16 +138,23 @@ priv fn receive(mut session: Session, msg: std.json.Cursor) fails { std.json.Bad
             {"cwd":$cwd,"mcpServers":[]}
             """
         queue_json(mut session.stream, request(2, "session/new", params))
-    } else if id == 2 {
+    } else if id == 2 && session.status is .Starting {
         session.id = result.field("sessionId")?.as_str()?
-    } else if session.prompt_id == .Some(id) {
+        if session.id.is_empty() { disconnect(mut session, "Empty ACP session ID") }
+        else { session.status = .Idle }
+    } else if prompt_id(session) == .Some(id) {
         let reason = result.field("stopReason")?.as_str()?
-        finish(mut session, if reason == "end_turn" { .None } else { .Some(reason) })?
+        if reason == "cancelled" {
+            end_turn(mut session.thread, .TurnCancelled)?
+            clear_turn(mut session)
+        } else {
+            finish(mut session, if reason == "end_turn" { .None } else { .Some(reason) })?
+        }
     }
 }
 
 priv fn update(mut session: Session, params: std.json.Cursor) fails { std.json.Bad, ThreadError } {
-    if session.prompt_id.is_none() || params.field("sessionId")?.as_str()? != session.id { return }
+    if prompt_id(session).is_none() || params.field("sessionId")?.as_str()? != session.id { return }
     let update = params.field("update")?
     let kind = update.field("sessionUpdate")?.as_str()?
     if kind == "tool_call" || kind == "tool_call_update" {
@@ -148,10 +169,8 @@ priv fn update(mut session: Session, params: std.json.Cursor) fails { std.json.B
 }
 
 priv fn permission(mut session: Session, params: std.json.Cursor, move id: str) fails { std.json.Bad, ThreadError } {
-    if session.prompt_id.is_none() || params.field("sessionId")?.as_str()? != session.id {
-        queue_json(mut session.stream, """
-            {"jsonrpc":"2.0","id":$id,"result":{"outcome":{"outcome":"cancelled"}}}
-            """)
+    if !(session.status is .Running { .. }) || params.field("sessionId")?.as_str()? != session.id {
+        send_cancelled(mut session, id)
         return
     }
     let request = preview(session, params.field("toolCall")?)?
@@ -162,6 +181,10 @@ priv fn permission(mut session: Session, params: std.json.Cursor, move id: str) 
             name: choice.field("name")?.as_str()?,
             kind: choice.str_or("kind", "")?,
         })
+    }
+    if request.options.is_empty() {
+        send_cancelled(mut session, id)
+        return
     }
     let number = session.thread.ask(move request)?
     session.request_ids.insert(number, move id)

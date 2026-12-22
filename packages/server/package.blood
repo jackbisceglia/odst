@@ -2,7 +2,7 @@ Package {
     name: "server"
     entry: "server.main"
     deps: [
-        Dep { name: "odst", caps: [.Process, .Env] }
+        Dep { name: "odst", caps: [.Process, .Env, .Clock] }
         Dep {
             name: "http"
             source: .Blood
