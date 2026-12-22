@@ -1,4 +1,4 @@
 Package {
     name: "odst"
-    caps: []
+    caps: [.Process, .Env]
 }

@@ -1,0 +1,65 @@
+namespace odst
+
+priv fn connected() -> Session fails { std.json.Bad, ThreadError } {
+    let session = new_session("/work")
+    receive(mut session, std.json.Cursor.new(r#"{"id":1,"result":{"protocolVersion":1}}"#))?
+    receive(mut session, std.json.Cursor.new(r#"{"id":2,"result":{"sessionId":"demo"}}"#))?
+    session
+}
+
+priv fn ask_to_read(mut session: Session) fails { std.json.Bad, ThreadError } {
+    receive(mut session, std.json.Cursor.new("""
+        {"id":"read-1","method":"session/request_permission","params":{
+            "sessionId":"demo","toolCall":{"kind":"read","title":"test.txt"},
+            "options":[{"optionId":"once","name":"Allow once"}]}}
+        """))?
+}
+
+test "startup and failed initialization leave the thread untouched" {
+    let session = new_session("/work")
+    assert (start_turn(mut session, "hi", .None) catch { EngineError.Starting => 0, _ => ? }) == 0
+    receive(mut session, std.json.Cursor.new(r#"{"id":1,"error":{"message":"no agent"}}"#))?
+    assert (start_turn(mut session, "hi", .None) catch { EngineError.Offline { .. } => 0, _ => ? }) == 0
+    assert session.thread.cursor() == 0
+}
+
+test "only the first prompt receives the result instruction" {
+    let session = connected()?
+    assert start_turn(mut session, "first", .Some("brief"))? == 1
+    assert session.stream.out.to_str()?.contains(r#"brief\n\nfirst"#)
+    let length = session.stream.out.len()
+    assert (start_turn(mut session, "overlap", .None) catch { ThreadError.Busy => 0, _ => ? }) == 0
+    assert session.stream.out.len() == length
+    receive(mut session, std.json.Cursor.new(r#"{"id":3,"result":{"stopReason":"end_turn"}}"#))?
+    session.stream.out.clear()
+    assert start_turn(mut session, "second", .None)? == 3
+    assert session.stream.out.to_str()?.contains(r#""text":"second""#)
+}
+
+test "an answer uses the agent request ID exactly once" {
+    let session = connected()?
+    let _ = start_turn(mut session, "read it", .None)?
+    ask_to_read(mut session)?
+    let events = session.thread.permissions()
+    assert events.len() == 1 && events[0].number == 2
+    assert (answer_permission(mut session, 2, "other") catch { ThreadError.InvalidChoice => 0, _ => ? }) == 0
+    assert answer_permission(mut session, 2, "once")? == 3
+    let length = session.stream.out.len()
+    assert (answer_permission(mut session, 2, "once") catch { ThreadError.StaleRequest => 0, _ => ? }) == 0
+    assert session.stream.out.len() == length
+    assert session.stream.out.to_str()?.contains(r#""id":"read-1","result":{"outcome":{"outcome":"selected","optionId":"once"}}"#)
+    assert session.thread.permissions().is_empty()
+}
+
+test "disconnect closes the turn and pending decisions while keeping history" {
+    let session = connected()?
+    let _ = start_turn(mut session, "read it", .None)?
+    ask_to_read(mut session)?
+    disconnect(mut session, "agent exited")
+    assert session.thread.permissions().is_empty()
+    assert session.request_ids.is_empty()
+    assert (answer_permission(mut session, 2, "once") catch { EngineError.Offline { .. } => 0, _ => ? }) == 0
+    let events = session.thread.events_after(2)?
+    assert events.len() == 1
+    assert events[0].change is .TurnFailed { .. }
+}

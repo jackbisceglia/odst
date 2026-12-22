@@ -18,23 +18,17 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
         }
         let listener = http.listen(port)?
         defer { std.sys.Net.close(move listener) ?? () }
-        let child = launch(cwd)?
-        defer std.sys.IoChild.abort(move child)
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer { std.sys.Signals.close(move signals) ?? () }
 
-        let gateway = std.sync.Shared.new_mutex(Gateway.new(cwd))
-        defer { std.sync.Shared.release_mutex(move gateway) }
         let options = http.ServeOptions { tick_ms: .Some(20), drain_ms: 250 }
-        std.sys.Stdio.eprintln("ODST listening on http://127.0.0.1:$port")
-        provide { Api(gateway, token) } {
-            http.serve_on_signals(listener, signals, options, { _ms => tick(gateway, mut child) })?
+        provide { odst.Engine.Live(cwd), Api(token) } {
+            std.sys.Stdio.eprintln("ODST listening on http://127.0.0.1:$port")
+            http.serve_on_signals(listener, signals, options, { _ms =>
+                odst.Engine.poll()
+                .Continue
+            })?
         }
         0
     }
-}
-
-priv fn tick(gateway: std.sync.Shared<std.sync.Mutex<Gateway>>, mut child: std.sys.IoChild) -> http.TickAction {
-    std.sync.Shared.with_mutex(gateway) { mut g => g.tick(mut child) }
-    .Continue
 }

@@ -1,24 +1,24 @@
-namespace server
+namespace odst
 
-pub struct JsonStream {
+priv struct JsonStream {
     framer: std.json.Framer,
     out: std.bytes.Bytes,
     sent: u64 = 0,
 }
 
-pub fn JsonStream.new() -> JsonStream {
+priv fn new_json_stream() -> JsonStream {
     JsonStream {
         framer: std.json.Framer.with_options(std.json.FramerOptions { max_value_bytes: .Some(8388608) }),
         out: std.bytes.Bytes.new(),
     }
 }
 
-pub fn JsonStream.send(mut stream: JsonStream, line: str) {
+priv fn queue_json(mut stream: JsonStream, line: str) {
     stream.out.push_str(line)
     stream.out.push_byte('\n')
 }
 
-pub fn JsonStream.poll(mut stream: JsonStream, mut child: std.sys.IoChild) -> Vec<str> fails { std.sys.IoError } {
+priv fn poll_json(mut stream: JsonStream, mut child: std.sys.IoChild) -> Vec<str> fails { std.sys.IoError } {
     if stream.sent < stream.out.len() {
         let tail = stream.out.view_range(stream.sent, stream.out.len())
         stream.sent += child.write_some(tail) catch {
@@ -36,10 +36,10 @@ pub fn JsonStream.poll(mut stream: JsonStream, mut child: std.sys.IoChild) -> Ve
         _ => ?,
     }
     if count == 0 { fail std.sys.io(.UnexpectedEof, "Agent disconnected") }
-    stream.frames(input.view_of())?
+    read_frames(mut stream, input.view_of())?
 }
 
-pub fn JsonStream.frames(mut stream: JsonStream, bytes: [u8]) -> Vec<str> fails { std.sys.IoError } {
+priv fn read_frames(mut stream: JsonStream, bytes: [u8]) -> Vec<str> fails { std.sys.IoError } {
     let messages: Vec<str> = []
     let offset = 0u64
     while offset < bytes.len {

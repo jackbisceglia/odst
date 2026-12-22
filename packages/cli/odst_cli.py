@@ -39,9 +39,13 @@ def request(path, data=None):
             conn.close()
         if response.status in (200, 202):
             return json.loads(text)
-        if response.status != 503 or text != "Starting OpenCode" or time.monotonic() >= deadline:
-            sys.exit(f"HTTP {response.status} {readable(text).strip()}")
-        time.sleep(0.2)
+        retry = response.getheader("Retry-After", "")
+        if response.status == 503 and retry.isdecimal():
+            delay = max(0.2, int(retry))
+            if time.monotonic() + delay <= deadline:
+                time.sleep(delay)
+                continue
+        sys.exit(f"HTTP {response.status} {readable(text).strip()}")
 
 
 def show(event):
@@ -77,7 +81,7 @@ def follow(cursor, continuous=False):
         time.sleep(0.2)
 
 
-def main():
+def run():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     send = commands.add_parser("send", help="send a prompt and follow that turn")
@@ -105,10 +109,14 @@ def main():
         follow(request(f"/permissions/{args.request}", {"option": args.option}))
 
 
-if __name__ == "__main__":
+def main():
     try:
-        main()
+        run()
     except KeyboardInterrupt:
         sys.exit(130)
     except (OSError, http.client.HTTPException) as error:
         sys.exit(f"Cannot reach ODST. {error}")
+
+
+if __name__ == "__main__":
+    main()

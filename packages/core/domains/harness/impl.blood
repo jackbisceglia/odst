@@ -1,0 +1,62 @@
+namespace odst
+
+priv struct Runtime {
+    session: Session,
+    child: std.sys.IoChild,
+}
+
+priv fn open_runtime(cwd: str) -> std.sync.Mutex<Runtime> needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let child = launch_opencode(cwd)?
+    std.sync.Mutex.new(Runtime { session: new_session(cwd), child })
+}
+
+priv fn close_runtime(move runtime: std.sync.Mutex<Runtime>) needs { std.sys.Process } {
+    let Runtime { child, .. } = std.sync.Mutex.into_inner(move runtime)
+    std.sys.IoChild.abort(move child)
+}
+
+pub layer Engine.Live(cwd: str): Engine needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let runtime: std.sync.Mutex<Runtime> = open_runtime(cwd)?
+    defer close_runtime(move runtime)
+
+    fn start(prompt: str, output_prompt: Option<str>) -> u64 fails { ThreadError, EngineError } {
+        runtime.with_try { mut r => start_turn(mut r.session, prompt, output_prompt)? }
+    }
+
+    fn answer(request: u64, option: str) -> u64 fails { ThreadError, EngineError } {
+        runtime.with_try { mut r => answer_permission(mut r.session, request, option)? }
+    }
+
+    fn events_after(after: u64) -> Vec<Event> fails { ThreadError } {
+        runtime.with_try { mut r => r.session.thread.events_after(after)? }
+    }
+
+    fn permissions() -> Vec<Event> {
+        runtime.with { mut r => r.session.thread.permissions() }
+    }
+
+    fn poll() {
+        runtime.with { mut r => poll_session(mut r.session, mut r.child) }
+    }
+}
+
+priv fn ready(session: Session) fails { EngineError } {
+    if session.offline is .Some(reason) { fail .Offline { reason: reason.clone() } }
+    if session.id.is_empty() { fail .Starting }
+}
+
+priv fn start_turn(mut session: Session, prompt: str, output_prompt: Option<str>) -> u64 fails { ThreadError, EngineError } {
+    ready(session)?
+    let message = session.thread.start(prompt, output_prompt.clone())?
+    send_prompt(mut session, message)
+    session.thread.cursor()
+}
+
+priv fn answer_permission(mut session: Session, request: u64, option: str) -> u64 fails { ThreadError, EngineError } {
+    ready(session)?
+    let .Some(id) = session.request_ids.lookup(request) else { fail .StaleRequest }
+    session.thread.answer(request, option)?
+    let _ = session.request_ids.remove(request)
+    send_answer(mut session, id, option)
+    session.thread.cursor()
+}

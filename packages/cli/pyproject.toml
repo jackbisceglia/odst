@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "odst-cli"
+version = "0.1.0"
+description = "Terminal client for the ODST HTTP API"
+requires-python = ">=3.9"
+
+[project.scripts]
+odst-cli = "odst_cli:main"
+
+[tool.setuptools]
+py-modules = ["odst_cli"]

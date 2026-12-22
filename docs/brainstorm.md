@@ -95,6 +95,10 @@ contract which behavior must stay the same.
 packages/
   core/
     domains/
+      harness/
+        contract.blood
+        impl.blood
+        opencode.blood
       result/
         contract.blood
         impl.blood
@@ -107,22 +111,24 @@ packages/
         permission/
           contract.blood
           impl.blood
+    lib/
+      json_stream.blood
   server/
     contract.blood
     impl.blood
     main.blood
-    harnesses/
-      opencode.blood
-    lib/
-clients/
+  cli/
+    pyproject.toml
+    odst_cli.py
 ```
 
-- **Core** owns the domain language and rules. Each `domains/<entity>/contract.blood`
-  describes the types, operations, events and failures a reader needs to know.
-  Its sibling `impl.blood` implements those rules. Reusable library code goes in `lib/`.
-- **Server** wires the core to storage, agent processes and the client API.
-- **Clients** choose what to show and which operations to expose. A client that
-  only answers pending questions should never need to load an entire transcript.
+- **Core** owns orchestration, harness processes and the domain rules. Each
+  `contract.blood` describes the types, operations and failures a reader needs
+  to know. Its sibling `impl.blood` implements those rules. Reusable code goes in `lib/`.
+- **Server** translates between HTTP and the core engine. It handles bearer
+  authentication, request parsing, response serialization and status codes.
+- **Clients** each have a package and use the public HTTP API. A client that
+  only answers pending questions can skip the rest of the transcript.
 
 ## First experiment
 

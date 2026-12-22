@@ -1,0 +1,164 @@
+namespace odst
+
+priv struct Session {
+    thread: Thread,
+    cwd: str,
+    id: str = "",
+    prompt_id: Option<u64> = .None,
+    request_ids: Map<u64, str>,
+    offline: Option<str> = .None,
+    stream: JsonStream,
+}
+
+priv fn launch_opencode(cwd: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command("opencode")
+    std.sys.arg(mut cmd, "acp")
+    std.sys.in_dir(mut cmd, cwd)
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        if pair.0 != "ODST_TOKEN" { env.push("${pair.0}=${pair.1}") }
+    }
+    cmd.env = .Some(env)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+priv fn request(id: u64, method: str, params: str) -> str {
+    """
+    {"jsonrpc":"2.0","id":$id,"method":"$method","params":$params}
+    """
+}
+
+priv fn new_session(cwd: str) -> Session {
+    let stream = new_json_stream()
+    queue_json(mut stream, request(1, "initialize", r#"{"protocolVersion":1,"clientCapabilities":{}}"#))
+    Session { thread: Thread.new(), cwd: cwd.clone(), request_ids: Map.new(), stream }
+}
+
+priv fn send_prompt(mut session: Session, prompt: str) {
+    // IDs 1 and 2 belong to initialize and session/new.
+    let id = session.thread.cursor() + 2
+    session.prompt_id = .Some(id)
+    let session_id = std.json.encode(session.id)
+    let text = std.json.encode(prompt)
+    let params = """
+        {"sessionId":$session_id,"prompt":[{"type":"text","text":$text}]}
+        """
+    queue_json(mut session.stream, request(id, "session/prompt", params))
+}
+
+priv fn send_answer(mut session: Session, id: str, option: str) {
+    let selected = std.json.encode(option)
+    queue_json(mut session.stream, """
+        {"jsonrpc":"2.0","id":$id,"result":{"outcome":{"outcome":"selected","optionId":$selected}}}
+        """)
+}
+
+priv fn poll_session(mut session: Session, mut child: std.sys.IoChild) {
+    if session.offline.is_some() { return }
+    try {
+        let lines = poll_json(mut session.stream, mut child)?
+        for line in lines {
+            receive(mut session, std.json.Cursor.new(line))?
+            if session.offline.is_some() { break }
+        }
+    } catch {
+        std.sys.IoError { path, .. } => disconnect(mut session, path),
+        std.json.Bad { .. } => disconnect(mut session, "Invalid ACP message"),
+        ThreadError.NoTurn => disconnect(mut session, "No active turn for ACP message"),
+        ThreadError.EmptyPrompt | ThreadError.ResultAlreadySet | ThreadError.Busy |
+        ThreadError.StaleRequest | ThreadError.InvalidChoice | ThreadError.UnknownCursor =>
+            disconnect(mut session, "Unexpected agent state"),
+    }
+}
+
+priv fn disconnect(mut session: Session, reason: str) {
+    session.offline = .Some(reason.clone())
+    if session.prompt_id.is_some() { finish(mut session, .Some(reason.clone())) ?? () }
+}
+
+priv fn finish(mut session: Session, move error: Option<str>) fails { ThreadError } {
+    session.thread.finish(move error)?
+    session.request_ids.clear()
+    session.prompt_id = .None
+}
+
+priv fn receive(mut session: Session, msg: std.json.Cursor) fails { std.json.Bad, ThreadError } {
+    if msg.opt_str("method")? is .Some(method) {
+        if method == "session/update" {
+            update(mut session, msg.field("params")?)?
+        } else if msg.opt_field("id")? is .Some(key) {
+            // Preserve string and numeric JSON-RPC IDs.
+            let id = std.bytes.to_str(key.raw()?) ?? "null"
+            if method == "session/request_permission" {
+                permission(mut session, msg.field("params")?, move id)?
+            } else {
+                queue_json(mut session.stream, """
+                    {"jsonrpc":"2.0","id":$id,"error":{"code":-32601,"message":"Method not found"}}
+                    """)
+            }
+        }
+        return
+    }
+
+    let id = msg.field("id")?.as_u64()?
+    if msg.opt_field("error")? is .Some(err) {
+        let reason = err.field("message")?.as_str()?
+        if session.prompt_id == .Some(id) {
+            finish(mut session, .Some(reason))?
+        } else if id == 1 || id == 2 {
+            disconnect(mut session, reason)
+        }
+        return
+    }
+    let result = msg.field("result")?
+    if id == 1 {
+        if result.field("protocolVersion")?.as_u64()? != 1 {
+            disconnect(mut session, "Unsupported ACP version")
+            return
+        }
+        let cwd = std.json.encode(session.cwd)
+        let params = """
+            {"cwd":$cwd,"mcpServers":[]}
+            """
+        queue_json(mut session.stream, request(2, "session/new", params))
+    } else if id == 2 {
+        session.id = result.field("sessionId")?.as_str()?
+    } else if session.prompt_id == .Some(id) {
+        let reason = result.field("stopReason")?.as_str()?
+        finish(mut session, if reason == "end_turn" { .None } else { .Some(reason) })?
+    }
+}
+
+priv fn update(mut session: Session, params: std.json.Cursor) fails { std.json.Bad, ThreadError } {
+    if session.prompt_id.is_none() || params.field("sessionId")?.as_str()? != session.id { return }
+    let update = params.field("update")?
+    if update.field("sessionUpdate")?.as_str()? != "agent_message_chunk" { return }
+    let content = update.field("content")?
+    if content.field("type")?.as_str()? == "text" {
+        session.thread.text(content.field("text")?.as_str()?)?
+    }
+}
+
+priv fn permission(mut session: Session, params: std.json.Cursor, move id: str) fails { std.json.Bad, ThreadError } {
+    if session.prompt_id.is_none() || params.field("sessionId")?.as_str()? != session.id {
+        queue_json(mut session.stream, """
+            {"jsonrpc":"2.0","id":$id,"result":{"outcome":{"outcome":"cancelled"}}}
+            """)
+        return
+    }
+    let tool = params.field("toolCall")?
+    let action = tool.str_or("kind", "other")?
+    let title = tool.str_or("title", "Permission requested")?
+    let options: Vec<Choice> = []
+    let choices = params.field("options")?
+    while choices.next_elem()? is .Some(choice) {
+        options.push(Choice {
+            id: choice.field("optionId")?.as_str()?,
+            name: choice.field("name")?.as_str()?,
+        })
+    }
+    let number = session.thread.ask(Permission { action, title, options })?
+    session.request_ids.insert(number, move id)
+}
