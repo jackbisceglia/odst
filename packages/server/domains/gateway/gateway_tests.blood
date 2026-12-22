@@ -1,0 +1,66 @@
+namespace server
+
+priv fn session() -> Gateway fails { std.json.Bad, odst.ThreadError } {
+    let g = Gateway.new("/work")
+    receive(mut g, std.json.Cursor.new(r#"{"id":1,"result":{"protocolVersion":1}}"#))?
+    receive(mut g, std.json.Cursor.new(r#"{"id":2,"result":{"sessionId":"demo"}}"#))?
+    g
+}
+
+priv fn ask_to_read(mut g: Gateway) fails { std.json.Bad, odst.ThreadError } {
+    receive(mut g, std.json.Cursor.new("""
+        {"id":"read-1","method":"session/request_permission","params":{
+            "sessionId":"demo","toolCall":{"kind":"read","title":"test.txt"},
+            "options":[{"optionId":"once","name":"Allow once"}]}}
+        """))?
+}
+
+test "the gateway protects the thread and rejects conflicting turns" {
+    let gateway = std.sync.Shared.new_mutex(session()?)
+    defer std.sync.Shared.release_mutex(move gateway)
+    provide { Api(gateway, "test") } {
+        assert http.call_req(http.TestReq.get("/events/0")).status == 401
+        assert http.call_req(http.TestReq.get("/permissions").bearer("wrong")).status == 401
+        let invalid = http.TestReq.post("/turns").bearer("test").body_json(r#"{"prompt":" ","outputPrompt":"ignored"}"#)
+        assert http.call_req(invalid).status == 400
+        let start = http.TestReq.post("/turns").bearer("test").body_json(r#"{"prompt":"hi"}"#)
+        let accepted = http.call_req(start)
+        assert accepted.status == 202 && accepted.body_text()? == "1"
+        assert http.call_req(start).status == 409
+        let replay = http.call_req(http.TestReq.get("/events/0").bearer("test"))
+        assert replay.body_text()? == r#"[{"number":1,"change":{"TurnStarted":{"prompt":"hi"}}}]"#
+    }
+}
+
+test "a second client can answer without replaying the conversation" {
+    let g = session()?
+    let prompt = g.thread.start("read it", .None)?
+    g.send_prompt(prompt)
+    ask_to_read(mut g)?
+    let gateway = std.sync.Shared.new_mutex(move g)
+    defer std.sync.Shared.release_mutex(move gateway)
+    provide { Api(gateway, "test") } {
+        let pending = http.TestReq.get("/permissions").bearer("test")
+        let events = http.call_req(pending).json<Vec<odst.Event>>()?
+        assert events.len() == 1 && events[0].number == 2
+        let answer = http.TestReq.post("/permissions/2").bearer("test").body_json(r#"{"option":"once"}"#)
+        assert http.call_req(answer).status == 202
+        assert http.call_req(answer).status == 409
+        assert http.call_req(pending).body_text()? == "[]"
+    }
+    let sent = std.sync.Shared.with_mutex(gateway) { mut state => state.stream.out.to_str() ?? "" }
+    assert sent.contains(r#""id":"read-1","result":{"outcome":{"outcome":"selected","optionId":"once"}}"#)
+}
+
+test "a disconnected agent closes the active turn and its pending decisions" {
+    let g = session()?
+    let prompt = g.thread.start("read it", .None)?
+    g.send_prompt(prompt)
+    ask_to_read(mut g)?
+    disconnect(mut g, "agent exited")
+    assert g.thread.permissions().is_empty()
+    assert (try g.answer(2, "once")) is .Err(.StaleRequest)
+    let events = g.thread.events_after(2)?
+    assert events.len() == 1
+    assert events[0].change is .TurnFailed { .. }
+}

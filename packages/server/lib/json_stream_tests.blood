@@ -1,0 +1,15 @@
+namespace server
+
+test "a pipe read can split UTF-8 and include the next message" {
+    let stream = JsonStream.new()
+    assert stream.frames(b"{\"text\":\"\xe2")?.is_empty()
+    let messages = stream.frames(b"\x82\xac\"}\n{\"id\":2}\n")?
+    assert messages.len() == 2
+    assert messages[0] == r#"{"text":"€"}"#
+    assert messages[1] == r#"{"id":2}"#
+}
+
+test "broken agent output fails the stream" {
+    let stream = JsonStream.new()
+    assert (try stream.frames(b"{]")) is .Err(_)
+}

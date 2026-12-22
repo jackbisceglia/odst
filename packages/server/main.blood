@@ -1,0 +1,41 @@
+namespace server
+
+/// The checkout is chosen by the operator. Clients never supply filesystem paths.
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let .Some(token) = std.sys.Env.var_non_empty("ODST_TOKEN") else {
+            std.sys.Stdio.eprintln("Set ODST_TOKEN to a private bearer token.")
+            return 1
+        }
+        let cwd = std.sys.Env.arg(0) ?? ""
+        if !cwd.starts_with("/") {
+            std.sys.Stdio.eprintln("Usage: odst /absolute/path/to/project")
+            return 1
+        }
+        let port = std.num.parse_u16(std.sys.Env.var("ODST_PORT") ?? "7319") ?? 0
+        if port == 0 {
+            std.sys.Stdio.eprintln("ODST_PORT must be between 1 and 65535.")
+            return 1
+        }
+        let listener = http.listen(port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let child = launch(cwd)?
+        defer std.sys.IoChild.abort(move child)
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+
+        let gateway = std.sync.Shared.new_mutex(Gateway.new(cwd))
+        defer { std.sync.Shared.release_mutex(move gateway) }
+        let options = http.ServeOptions { tick_ms: .Some(20), drain_ms: 250 }
+        std.sys.Stdio.eprintln("ODST listening on http://127.0.0.1:$port")
+        provide { Api(gateway, token) } {
+            http.serve_on_signals(listener, signals, options, { _ms => tick(gateway, mut child) })?
+        }
+        0
+    }
+}
+
+priv fn tick(gateway: std.sync.Shared<std.sync.Mutex<Gateway>>, mut child: std.sys.IoChild) -> http.TickAction {
+    std.sync.Shared.with_mutex(gateway) { mut g => g.tick(mut child) }
+    .Continue
+}

@@ -1,0 +1,59 @@
+namespace odst
+
+test "a result is sent once, even if the first reply is a question" {
+    let t = Thread.new()
+    let first = t.start("Why did it fail?", .Some("Give one sentence."))?
+    assert first.contains("Give one sentence.")
+    assert first.ends_with("Why did it fail?")
+    t.text("Which build?")?
+    t.finish(.None)?
+    assert (try t.start("Linux", .Some("Override"))) is .Err(.ResultAlreadySet)
+    assert t.start("The Linux one.", .None)? == "The Linux one."
+    let history = t.events_after(0)?
+    let .TurnStarted { prompt } = history[0].change else { assert false; return }
+    assert prompt == "Why did it fail?"
+}
+
+test "a rejected turn consumes neither the first instruction nor an event number" {
+    let t = Thread.new()
+    assert (try t.start("   ", .Some("should be ignored"))) is .Err(.EmptyPrompt)
+    assert t.start("hello", .None)?.contains("reply when finished")
+    assert (try t.start("again", .None)) is .Err(.Busy)
+    assert t.cursor() == 1
+    assert (try t.events_after(2)) is .Err(.UnknownCursor)
+}
+
+priv fn question() -> Permission {
+    Permission { action: "edit", title: "Edit file?", options: [Choice { id: "once", name: "Allow once" }] }
+}
+
+test "two clients can catch up but only one can answer a request" {
+    let t = Thread.new()
+    let _ = t.start("fix it", .None)?
+    let first = t.ask(question())?
+    let second = t.ask(question())?
+    assert (try t.answer(first, "always")) is .Err(.InvalidChoice)
+    assert t.permissions().len() == 2
+    t.answer(first, "once")?
+    assert (try t.answer(first, "once")) is .Err(.StaleRequest)
+    let outstanding = t.permissions()
+    assert outstanding.len() == 1 && outstanding[0].number == second
+    t.answer(second, "once")?
+    assert t.permissions().is_empty()
+    let updates = t.events_after(second)?
+    assert updates.len() == 2
+    assert updates[0].number == second + 1
+    assert updates[1].number == t.cursor()
+    assert t.events_after(t.cursor())?.is_empty()
+}
+
+test "a failed turn invalidates its outstanding requests" {
+    let t = Thread.new()
+    let _ = t.start("run tests", .None)?
+    let id = t.ask(question())?
+    t.finish(.Some("agent stopped"))?
+    assert t.permissions().is_empty()
+    assert (try t.text("late")) is .Err(.NoTurn)
+    let _ = t.start("retry", .None)?
+    assert (try t.answer(id, "once")) is .Err(.StaleRequest)
+}

@@ -1,0 +1,45 @@
+namespace server
+
+priv layer Api(gateway: std.sync.Shared<std.sync.Mutex<Gateway>>, token: str): http.App {
+    fn routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
+        api_routes(mut routes)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if (req.bearer() ?? "") != token { return http.Response.status(401) }
+        if http.unmatched_response(req) is .Some(response) { return response }
+        std.sync.Shared.with_mutex(gateway) { mut g =>
+            try {
+                dispatch(mut g, req)?
+            } catch {
+                http.Answered { answer } => answer,
+                odst.ThreadError.EmptyPrompt => http.Response.text(400, "Empty prompt"),
+                odst.ThreadError.ResultAlreadySet => http.Response.text(409, "Result already set"),
+                odst.ThreadError.Busy => http.Response.text(409, "Turn in progress"),
+                odst.ThreadError.NoTurn | odst.ThreadError.StaleRequest => http.Response.text(409, "Request closed"),
+                odst.ThreadError.InvalidChoice => http.Response.text(400, "Unknown option"),
+                odst.ThreadError.UnknownCursor => http.Response.text(400, "Invalid cursor"),
+            }
+        }
+    }
+}
+
+priv fn dispatch(mut g: Gateway, req: http.Request) -> http.Response fails { http.Answered, odst.ThreadError } {
+    if req.route_id() == EVENTS {
+        let after = std.num.parse_u64(req.param(0) ?? "") ?? std.u64.MAX
+        return http.Response.json(200, g.thread.events_after(after)?)
+    }
+    if req.route_id() == PENDING { return http.Response.json(200, g.thread.permissions()) }
+    if g.offline is .Some(reason) { return http.Response.text(503, reason.clone()) }
+    if g.session.is_empty() { return http.Response.text(503, "Starting OpenCode") }
+    if req.route_id() == START {
+        let turn = req.json<StartTurn>()?
+        let prompt = g.thread.start(turn.prompt, turn.outputPrompt)?
+        g.send_prompt(prompt)
+        return http.Response.json(202, g.thread.cursor())
+    }
+    let id = std.num.parse_u64(req.param(0) ?? "") ?? 0
+    let reply = req.json<Answer>()?
+    g.answer(id, reply.option)?
+    http.Response.json(202, g.thread.cursor())
+}

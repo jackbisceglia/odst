@@ -1,0 +1,28 @@
+namespace server
+
+/// One checkout and one in-memory thread. All clients use the same bearer token.
+/// Reads return arrays of numbered events. Writes return the accepted event
+/// number (202). A busy thread or a closed request returns a conflict (409).
+priv fn api_routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
+    routes.add(.Post, "/turns", START)?
+    routes.add(.Get, "/events/{after}", EVENTS)?
+    routes.add(.Get, "/permissions", PENDING)?
+    routes.add(.Post, "/permissions/{request}", ANSWER)?
+}
+
+priv const START: u32 = 1
+priv const EVENTS: u32 = 2
+priv const PENDING: u32 = 3
+priv const ANSWER: u32 = 4
+
+/// Only the first turn may set outputPrompt.
+@derive(std.Json)
+priv struct StartTurn {
+    prompt: str,
+    outputPrompt: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Answer {
+    option: str,
+}

@@ -1,0 +1,63 @@
+namespace server
+
+/// A child pipe may split UTF-8 inside a message or return several at once.
+/// Keep incomplete frames and partial writes between HTTP reactor ticks.
+pub struct JsonStream {
+    framer: std.json.Framer,
+    out: std.bytes.Bytes,
+    sent: u64 = 0,
+}
+
+pub fn JsonStream.new() -> JsonStream {
+    JsonStream {
+        framer: std.json.Framer.with_options(std.json.FramerOptions { max_value_bytes: .Some(8388608) }),
+        out: std.bytes.Bytes.new(),
+    }
+}
+
+pub fn JsonStream.send(mut stream: JsonStream, line: str) {
+    stream.out.push_str(line)
+    stream.out.push_byte('\n')
+}
+
+pub fn JsonStream.poll(mut stream: JsonStream, mut child: std.sys.IoChild) -> Vec<str> fails { std.sys.IoError } {
+    if stream.sent < stream.out.len() {
+        let tail = stream.out.view_range(stream.sent, stream.out.len())
+        stream.sent += child.write_some(tail) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0,
+            _ => ?,
+        }
+        if stream.sent == stream.out.len() {
+            stream.out.clear()
+            stream.sent = 0
+        }
+    }
+    let input = std.bytes.Bytes.new()
+    let count = child.read_stdout_within(mut input, 0) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return [],
+        _ => ?,
+    }
+    if count == 0 { fail std.sys.io(.UnexpectedEof, "Agent disconnected") }
+    stream.frames(input.view_of())?
+}
+
+pub fn JsonStream.frames(mut stream: JsonStream, bytes: [u8]) -> Vec<str> fails { std.sys.IoError } {
+    let messages: Vec<str> = []
+    let offset = 0u64
+    while offset < bytes.len {
+        let chunk = bytes[offset..bytes.len]
+        match stream.framer.feed(chunk) {
+            .Value { span, consumed } => {
+                let raw = stream.framer.value(chunk, span)
+                let message = std.bytes.to_str(raw) catch {
+                    std.Malformed { .. } => fail std.sys.io(.Invalid, "Invalid UTF-8"),
+                }
+                messages.push(move message)
+                offset += consumed
+            },
+            .NeedMore | .Eof => break,
+            .Invalid { .. } => fail std.sys.io(.Invalid, "Invalid JSON frame"),
+        }
+    }
+    messages
+}
