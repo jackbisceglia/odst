@@ -1,45 +1,10 @@
 namespace odst
 
-/// Start one turn at a time. Only the first accepted turn can set the result.
-/// A turn may emit text and ask for permission before it finishes or fails.
-/// Finishing a turn closes every unanswered request, even on failure.
 pub struct Thread {
     priv result: Result = Result {},
     priv running: bool = false,
     priv history: Vec<Event> = [],
     priv pending: Vec<u64> = [],
-}
-
-/// events_after(n) returns every event after n, in order. Start at zero.
-/// A PermissionRequested event's number identifies that exact request.
-/// answer accepts one of its advertised choices at most once.
-@derive(std.Json)
-pub struct Event {
-    pub number: u64,
-    pub change: Change,
-}
-
-@derive(std.Json)
-pub enum Change {
-    TurnStarted { prompt: str },
-    Text { text: str },
-    PermissionRequested { permission: Permission },
-    PermissionAnswered { request: u64, option: str },
-    TurnFinished,
-    TurnFailed { reason: str },
-}
-
-@derive(std.Json)
-pub struct Permission {
-    pub action: str,
-    pub title: str,
-    pub options: Vec<Choice>,
-}
-
-@derive(std.Json)
-pub struct Choice {
-    pub id: str,
-    pub name: str,
 }
 
 @derive(Copy, Eq)

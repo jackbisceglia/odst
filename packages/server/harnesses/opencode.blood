@@ -25,7 +25,6 @@ priv fn launch(cwd: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env
 }
 
 priv fn request(id: u64, method: str, params: str) -> str {
-    // Only internal method names and already encoded JSON go into this envelope.
     """
     {"jsonrpc":"2.0","id":$id,"method":"$method","params":$params}
     """
@@ -92,7 +91,7 @@ priv fn receive(mut g: Gateway, msg: std.json.Cursor) fails { std.json.Bad, odst
         if method == "session/update" {
             update(mut g, msg.field("params")?)?
         } else if msg.opt_field("id")? is .Some(key) {
-            // Echo the JSON-RPC ID verbatim. Agents may use strings or numbers.
+            // Preserve string and numeric JSON-RPC IDs.
             let id = std.bytes.to_str(key.raw()?) ?? "null"
             if method == "session/request_permission" {
                 permission(mut g, msg.field("params")?, move id)?

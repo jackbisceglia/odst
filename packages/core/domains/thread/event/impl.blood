@@ -1,0 +1,15 @@
+namespace odst
+
+pub fn Thread.cursor(thread: Thread) -> u64 {
+    thread.history.len()
+}
+
+pub fn Thread.events_after(thread: Thread, after: u64) -> Vec<Event> fails { ThreadError } {
+    if after > thread.cursor() { fail .UnknownCursor }
+    thread.history.slice(after, thread.cursor())
+}
+
+priv fn record(mut thread: Thread, move change: Change) {
+    let number = thread.cursor() + 1
+    thread.history.push(Event { number, change })
+}

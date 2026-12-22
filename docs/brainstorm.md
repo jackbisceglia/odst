@@ -95,11 +95,25 @@ contract which behavior must stay the same.
 packages/
   core/
     domains/
+      result/
+        contract.blood
+        impl.blood
       thread/
         contract.blood
         impl.blood
-    lib/
+        event/
+          contract.blood
+          impl.blood
+        permission/
+          contract.blood
+          impl.blood
   server/
+    contract.blood
+    impl.blood
+    main.blood
+    harnesses/
+      opencode.blood
+    lib/
 clients/
 ```
 

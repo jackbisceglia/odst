@@ -1,7 +1,5 @@
 namespace server
 
-/// A child pipe may split UTF-8 inside a message or return several at once.
-/// Keep incomplete frames and partial writes between HTTP reactor ticks.
 pub struct JsonStream {
     framer: std.json.Framer,
     out: std.bytes.Bytes,

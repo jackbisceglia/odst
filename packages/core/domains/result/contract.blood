@@ -1,7 +1,5 @@
 namespace odst
 
-/// A standing instruction for each unit of work. Text is the only delivery
-/// method in this experiment. The answer itself belongs to the conversation.
 pub struct Result {
     pub instruction: str = "reply when finished",
 }

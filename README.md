@@ -69,9 +69,10 @@ in the original shell to stop the server.
 ## What to read
 
 - [Result](packages/core/domains/result/contract.blood) defines the text instruction.
-- [Thread](packages/core/domains/thread/contract.blood) defines the events and
-  rules for starting work, answering permissions and catching up.
-- [Gateway](packages/server/domains/gateway/contract.blood) defines the four
+- [Thread](packages/core/domains/thread/contract.blood) holds the conversation state and defines its errors.
+  - [Event](packages/core/domains/thread/event/contract.blood) lists the changes a client can replay.
+  - [Permission](packages/core/domains/thread/permission/contract.blood) describes a request and its choices.
+- [Gateway](packages/server/contract.blood) defines the four
   HTTP routes. Every request needs `Authorization: Bearer <ODST_TOKEN>`.
 - [The terminal client](clients/cli.py) polls for numbered events. Clients
   never talk to the harness directly.

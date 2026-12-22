@@ -39,7 +39,6 @@ def request(path, data=None):
             conn.close()
         if response.status in (200, 202):
             return json.loads(text)
-        # Only retry a turn that the gateway explicitly declined during startup.
         if response.status != 503 or text != "Starting OpenCode" or time.monotonic() >= deadline:
             sys.exit(f"HTTP {response.status} {readable(text).strip()}")
         time.sleep(0.2)

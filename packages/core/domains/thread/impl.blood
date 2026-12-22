@@ -4,25 +4,6 @@ pub fn Thread.new() -> Thread {
     Thread {}
 }
 
-pub fn Thread.cursor(thread: Thread) -> u64 {
-    thread.history.len()
-}
-
-pub fn Thread.events_after(thread: Thread, after: u64) -> Vec<Event> fails { ThreadError } {
-    if after > thread.cursor() { fail .UnknownCursor }
-    thread.history.slice(after, thread.cursor())
-}
-
-pub fn Thread.permissions(thread: Thread) -> Vec<Event> {
-    [thread.history[id - 1].clone() for id in thread.pending]
-}
-
-priv fn record(mut thread: Thread, move change: Change) {
-    let number = thread.cursor() + 1
-    thread.history.push(Event { number, change })
-}
-
-/// Return the prompt for the harness. Keep the user's original text in history.
 pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<str>) -> str fails { ThreadError } {
     if thread.running { fail .Busy }
     if prompt.trim().is_empty() { fail .EmptyPrompt }
@@ -39,30 +20,6 @@ pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<
 pub fn Thread.text(mut thread: Thread, move chunk: str) fails { ThreadError } {
     if !thread.running { fail .NoTurn }
     record(mut thread, .Text { text: chunk })
-}
-
-pub fn Thread.ask(mut thread: Thread, move permission: Permission) -> u64 fails { ThreadError } {
-    if !thread.running { fail .NoTurn }
-    record(mut thread, .PermissionRequested { permission })
-    let request = thread.cursor()
-    thread.pending.push(request)
-    request
-}
-
-pub fn Thread.answer(mut thread: Thread, request: u64, option: str) fails { ThreadError } {
-    for i in 0..thread.pending.len() {
-        if thread.pending[i] != request { continue }
-        let .PermissionRequested { permission } = thread.history[request - 1].change else { fail .StaleRequest }
-        for choice in permission.options {
-            if choice.id == option {
-                let _ = thread.pending.try_remove(i)
-                record(mut thread, .PermissionAnswered { request, option: option.clone() })
-                return
-            }
-        }
-        fail .InvalidChoice
-    }
-    fail .StaleRequest
 }
 
 pub fn Thread.finish(mut thread: Thread, move error: Option<str>) fails { ThreadError } {

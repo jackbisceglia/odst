@@ -1,0 +1,18 @@
+namespace odst
+
+/// A permission request uses its event number as its ID.
+@derive(std.Json)
+pub struct Event {
+    pub number: u64,
+    pub change: Change,
+}
+
+@derive(std.Json)
+pub enum Change {
+    TurnStarted { prompt: str },
+    Text { text: str },
+    PermissionRequested { permission: Permission },
+    PermissionAnswered { request: u64, option: str },
+    TurnFinished,
+    TurnFailed { reason: str },
+}

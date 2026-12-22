@@ -1,0 +1,14 @@
+namespace odst
+
+@derive(std.Json)
+pub struct Permission {
+    pub action: str,
+    pub title: str,
+    pub options: Vec<Choice>,
+}
+
+@derive(std.Json)
+pub struct Choice {
+    pub id: str,
+    pub name: str,
+}
