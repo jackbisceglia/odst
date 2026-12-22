@@ -2,9 +2,15 @@ namespace odst
 
 pub struct Thread {
     priv result: Result = Result {},
-    priv running: bool = false,
+    priv status: ThreadStatus = .Idle,
     priv history: Vec<Event> = [],
     priv pending: Vec<u64> = [],
+}
+
+@derive(Copy, Eq)
+pub enum ThreadStatus {
+    Idle,
+    Running,
 }
 
 @derive(Copy, Eq)

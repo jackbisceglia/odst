@@ -5,7 +5,7 @@ pub fn Thread.permissions(thread: Thread) -> Vec<Event> {
 }
 
 pub fn Thread.ask(mut thread: Thread, move permission: Permission) -> u64 fails { ThreadError } {
-    if !thread.running { fail .NoTurn }
+    if thread.status != .Running { fail .NoTurn }
     record(mut thread, .PermissionRequested { permission })
     let request = thread.cursor()
     thread.pending.push(request)

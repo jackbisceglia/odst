@@ -5,26 +5,26 @@ pub fn Thread.new() -> Thread {
 }
 
 pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<str>) -> str fails { ThreadError } {
-    if thread.running { fail .Busy }
+    if thread.status != .Idle { fail .Busy }
     if prompt.trim().is_empty() { fail .EmptyPrompt }
     let first = thread.history.is_empty()
     if output_prompt is .Some(instruction) {
         if !first { fail .ResultAlreadySet }
         thread.result = Result { instruction }
     }
-    thread.running = true
+    thread.status = .Running
     record(mut thread, .TurnStarted { prompt: prompt.clone() })
     if first { thread.result.initial_prompt(prompt) } else { prompt.clone() }
 }
 
 pub fn Thread.text(mut thread: Thread, move chunk: str) fails { ThreadError } {
-    if !thread.running { fail .NoTurn }
+    if thread.status != .Running { fail .NoTurn }
     record(mut thread, .Text { text: chunk })
 }
 
 pub fn Thread.finish(mut thread: Thread, move error: Option<str>) fails { ThreadError } {
-    if !thread.running { fail .NoTurn }
-    thread.running = false
+    if thread.status != .Running { fail .NoTurn }
+    thread.status = .Idle
     thread.pending.clear()
     match move error {
         .Some(message) => record(mut thread, .TurnFailed { reason: message }),

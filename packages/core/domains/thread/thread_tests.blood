@@ -7,6 +7,7 @@ test "a result is sent once, even if the first reply is a question" {
     assert first.ends_with("Why did it fail?")
     t.text("Which build?")?
     t.finish(.None)?
+    assert t.status == .Idle
     assert (try t.start("Linux", .Some("Override"))) is .Err(.ResultAlreadySet)
     assert t.start("The Linux one.", .None)? == "The Linux one."
     let history = t.events_after(0)?
@@ -16,9 +17,12 @@ test "a result is sent once, even if the first reply is a question" {
 
 test "a rejected turn consumes neither the first instruction nor an event number" {
     let t = Thread.new()
+    assert t.status == .Idle
     assert (try t.start("   ", .Some("should be ignored"))) is .Err(.EmptyPrompt)
+    assert t.status == .Idle
     assert t.start("hello", .None)?.contains("reply when finished")
     assert (try t.start("again", .None)) is .Err(.Busy)
+    assert t.status == .Running
     assert t.cursor() == 1
     assert (try t.events_after(2)) is .Err(.UnknownCursor)
 }
@@ -51,9 +55,13 @@ test "a failed turn invalidates its outstanding requests" {
     let t = Thread.new()
     let _ = t.start("run tests", .None)?
     let id = t.ask(question())?
+    assert t.status == .Running
     t.finish(.Some("agent stopped"))?
+    assert t.status == .Idle
     assert t.permissions().is_empty()
     assert (try t.text("late")) is .Err(.NoTurn)
+    assert (try t.ask(question())) is .Err(.NoTurn)
+    assert (try t.finish(.None)) is .Err(.NoTurn)
     let _ = t.start("retry", .None)?
     assert (try t.answer(id, "once")) is .Err(.StaleRequest)
 }
