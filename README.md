@@ -31,7 +31,10 @@ blood lint packages/core packages/server
 blood test --release
 blood build server.main -o ./odst
 python3 -m unittest discover -s packages/cli
+python3 -m unittest discover -s tests
 ```
+
+The last command runs the built gateway and CLI against a local scripted agent.
 
 The release commands work around a [Linux development linker issue](https://github.com/anomalyco/blood/issues/59).
 This build was tested on Linux with Clang 18 and OpenCode 2.6.6.
@@ -78,9 +81,16 @@ odst-cli watch           # replay from the start, then follow
 ```
 
 Another terminal can use the same commands with the same `ODST_TOKEN`.
-Only one answer is accepted per request. Use `watch --after 2` to see just
-the events after event 2. Ctrl-C detaches the client. Run `kill "$gateway"`
-in the original shell to stop the server.
+Only one answer is accepted per request. If more requests are open, `answer`
+prints them and returns to the shell. Otherwise it follows the turn.
+Use `watch --after 2` for events after event 2. Replay marks closed requests.
+Ctrl-C detaches the client. Run `kill "$gateway"` in the original shell to
+stop the server.
+
+When OpenCode provides them, the client shows the command and working directory
+or a preview of the proposed edits. Previews cover up to eight files and 4 KiB
+per side of each edit. Check the full operation before approving a truncated
+preview. Commands and previews are part of the in-memory transcript.
 
 ## Inside core
 

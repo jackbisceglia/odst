@@ -2,17 +2,31 @@ namespace odst
 
 priv struct Runtime {
     session: Session,
-    child: std.sys.IoChild,
+    child: Option<std.sys.IoChild>,
 }
 
 priv fn open_runtime(cwd: str) -> std.sync.Mutex<Runtime> needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let child = launch_opencode(cwd)?
-    std.sync.Mutex.new(Runtime { session: new_session(cwd), child })
+    std.sync.Mutex.new(Runtime { session: new_session(cwd), child: .Some(move child) })
 }
 
 priv fn close_runtime(move runtime: std.sync.Mutex<Runtime>) needs { std.sys.Process } {
     let Runtime { child, .. } = std.sync.Mutex.into_inner(move runtime)
-    std.sys.IoChild.abort(move child)
+    if move child is .Some(agent) { std.sys.IoChild.abort(move agent) }
+}
+
+priv fn poll_runtime(mut runtime: Runtime) needs { std.sys.Process } {
+    let .Some(child) = move runtime.child else {
+        runtime.child = .None
+        return
+    }
+    poll_session(mut runtime.session, mut child)
+    runtime.child = if runtime.session.offline.is_some() {
+        std.sys.IoChild.abort(move child)
+        .None
+    } else {
+        .Some(move child)
+    }
 }
 
 pub layer Engine.Live(cwd: str): Engine needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
@@ -36,7 +50,7 @@ pub layer Engine.Live(cwd: str): Engine needs { std.sys.Process, std.sys.Env } f
     }
 
     fn poll() {
-        runtime.with { mut r => poll_session(mut r.session, mut r.child) }
+        runtime.with { mut r => poll_runtime(mut r) }
     }
 }
 

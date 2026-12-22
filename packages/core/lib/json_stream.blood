@@ -1,5 +1,8 @@
 namespace odst
 
+// Bound each poll so a busy agent yields to HTTP clients.
+priv const PIPE_OPS_PER_POLL: u64 = 64
+
 priv struct JsonStream {
     framer: std.json.Framer,
     out: std.bytes.Bytes,
@@ -19,23 +22,30 @@ priv fn queue_json(mut stream: JsonStream, line: str) {
 }
 
 priv fn poll_json(mut stream: JsonStream, mut child: std.sys.IoChild) -> Vec<str> fails { std.sys.IoError } {
-    if stream.sent < stream.out.len() {
+    for _ in 0..PIPE_OPS_PER_POLL {
+        if stream.sent == stream.out.len() { break }
         let tail = stream.out.view_range(stream.sent, stream.out.len())
         stream.sent += child.write_some(tail) catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => 0,
+            std.sys.IoError { kind: .WouldBlock, .. } => break,
             _ => ?,
         }
         if stream.sent == stream.out.len() {
             stream.out.clear()
             stream.sent = 0
+            break
         }
     }
     let input = std.bytes.Bytes.new()
-    let count = child.read_stdout_within(mut input, 0) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => return [],
-        _ => ?,
+    for _ in 0..PIPE_OPS_PER_POLL {
+        let count = child.read_stdout_within(mut input, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => break,
+            _ => ?,
+        }
+        if count == 0 {
+            if !input.is_empty() { break }
+            fail std.sys.io(.UnexpectedEof, "Agent disconnected")
+        }
     }
-    if count == 0 { fail std.sys.io(.UnexpectedEof, "Agent disconnected") }
     read_frames(mut stream, input.view_of())?
 }
 

@@ -6,6 +6,7 @@ priv struct Session {
     id: str = "",
     prompt_id: Option<u64> = .None,
     request_ids: Map<u64, str>,
+    previews: Map<str, Permission> = Map.new(),
     offline: Option<str> = .None,
     stream: JsonStream,
 }
@@ -56,7 +57,6 @@ priv fn send_answer(mut session: Session, id: str, option: str) {
 }
 
 priv fn poll_session(mut session: Session, mut child: std.sys.IoChild) {
-    if session.offline.is_some() { return }
     try {
         let lines = poll_json(mut session.stream, mut child)?
         for line in lines {
@@ -81,6 +81,7 @@ priv fn disconnect(mut session: Session, reason: str) {
 priv fn finish(mut session: Session, move error: Option<str>) fails { ThreadError } {
     session.thread.finish(move error)?
     session.request_ids.clear()
+    session.previews.clear()
     session.prompt_id = .None
 }
 
@@ -134,7 +135,12 @@ priv fn receive(mut session: Session, msg: std.json.Cursor) fails { std.json.Bad
 priv fn update(mut session: Session, params: std.json.Cursor) fails { std.json.Bad, ThreadError } {
     if session.prompt_id.is_none() || params.field("sessionId")?.as_str()? != session.id { return }
     let update = params.field("update")?
-    if update.field("sessionUpdate")?.as_str()? != "agent_message_chunk" { return }
+    let kind = update.field("sessionUpdate")?.as_str()?
+    if kind == "tool_call" || kind == "tool_call_update" {
+        remember_tool(mut session, update)?
+        return
+    }
+    if kind != "agent_message_chunk" { return }
     let content = update.field("content")?
     if content.field("type")?.as_str()? == "text" {
         session.thread.text(content.field("text")?.as_str()?)?
@@ -148,17 +154,15 @@ priv fn permission(mut session: Session, params: std.json.Cursor, move id: str) 
             """)
         return
     }
-    let tool = params.field("toolCall")?
-    let action = tool.str_or("kind", "other")?
-    let title = tool.str_or("title", "Permission requested")?
-    let options: Vec<Choice> = []
+    let request = preview(session, params.field("toolCall")?)?
     let choices = params.field("options")?
     while choices.next_elem()? is .Some(choice) {
-        options.push(Choice {
+        request.options.push(Choice {
             id: choice.field("optionId")?.as_str()?,
             name: choice.field("name")?.as_str()?,
+            kind: choice.str_or("kind", "")?,
         })
     }
-    let number = session.thread.ask(Permission { action, title, options })?
+    let number = session.thread.ask(move request)?
     session.request_ids.insert(number, move id)
 }

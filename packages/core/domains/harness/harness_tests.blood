@@ -63,3 +63,56 @@ test "disconnect closes the turn and pending decisions while keeping history" {
     assert events.len() == 1
     assert events[0].change is .TurnFailed { .. }
 }
+
+test "an ID-only permission uses the latest tool preview for this turn" {
+    let session = connected()?
+    let _ = start_turn(mut session, "test", .None)?
+    receive(mut session, std.json.Cursor.new("""
+        {"method":"session/update","params":{"sessionId":"demo","update":{
+            "sessionUpdate":"tool_call","toolCallId":"t","kind":"execute","title":"Run tests"}}}
+        """))?
+    receive(mut session, std.json.Cursor.new("""
+        {"method":"session/update","params":{"sessionId":"demo","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":"t",
+            "rawInput":{"command":"blood test","cwd":"/work/core","env":"private"}}}}
+        """))?
+    receive(mut session, std.json.Cursor.new("""
+        {"method":"session/request_permission","id":9,"params":{
+            "sessionId":"demo","toolCall":{"toolCallId":"t"},
+            "options":[{"optionId":"yes","kind":"allow_once","name":"Yes"}]}}
+        """))?
+    let events = session.thread.permissions()
+    let .PermissionRequested { permission } = events[0].change else { assert false; return }
+    assert permission.action == "execute" && permission.title == "Run tests"
+    assert permission.command == "blood test" && permission.cwd == "/work/core"
+    assert permission.options[0].kind == "allow_once"
+    assert !std.json.encode(events).contains("private")
+    finish(mut session, .None)?
+    assert session.previews.is_empty()
+}
+
+test "edit previews isolate changes in existing and new files" {
+    let session = connected()?
+    let p = preview(session, std.json.Cursor.new("""
+        {"kind":"edit","content":[
+            {"type":"diff","path":"a","oldText":"head\\nold\\ntail\\n","newText":"head\\nnew\\ntail\\n"},
+            {"type":"diff","path":"b","oldText":null,"newText":"created"}
+        ]}
+        """))?
+    assert p.edits.len() == 2 && !p.truncated
+    assert p.edits[0].line == 2 && p.edits[0].before == "old\n" && p.edits[0].after == "new\n"
+    assert p.edits[1].path == "b" && p.edits[1].before.is_empty() && p.edits[1].after == "created"
+}
+
+test "large edits start at the change and truncate on UTF-8 boundaries" {
+    let session = connected()?
+    let text = ""
+    for _ in 0..2000 { text.push("€") }
+    let old = std.json.encode("$text\nold")
+    let new = std.json.encode("$text\n$text")
+    let p = preview(session, std.json.Cursor.new("""
+        {"content":[{"type":"diff","path":"a","oldText":$old,"newText":$new}]}
+        """))?
+    assert p.truncated && p.edits[0].line == 2
+    assert p.edits[0].before == "old" && p.edits[0].after.len == 4095
+}

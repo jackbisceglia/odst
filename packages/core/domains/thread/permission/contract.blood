@@ -5,10 +5,25 @@ pub struct Permission {
     pub action: str,
     pub title: str,
     pub options: Vec<Choice>,
+    pub command: str = "",
+    pub cwd: str = "",
+    pub paths: Vec<str> = [],
+    pub edits: Vec<EditPreview> = [],
+    pub truncated: bool = false,
+}
+
+@derive(std.Json)
+pub struct EditPreview {
+    pub path: str,
+    /// First changed line, starting at 1.
+    pub line: u64,
+    pub before: str,
+    pub after: str,
 }
 
 @derive(std.Json)
 pub struct Choice {
     pub id: str,
     pub name: str,
+    pub kind: str = "",
 }
