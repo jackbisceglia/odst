@@ -30,10 +30,22 @@ priv fn gateway_origin(url: Option<str>, port: Option<str>) -> http.Url fails { 
     parsed
 }
 
-priv fn load_gateway() -> Gateway needs { std.sys.Env } fails { Failure } {
-    let origin = gateway_origin(std.sys.Env.var("ODST_URL"), std.sys.Env.var("ODST_PORT"))?
-    let .Some(token) = std.sys.Env.var_non_empty("ODST_TOKEN") else {
-        fail Failure { message: "Set ODST_TOKEN to the gateway's bearer token." }
+priv fn load_gateway(start: bool) -> Gateway needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Failure } {
+    let url = std.sys.Env.var("ODST_URL")
+    if start && url.is_some() { fail Failure { message: "Unset ODST_URL to start a local gateway." } }
+    let origin = gateway_origin(url, std.sys.Env.var("ODST_PORT"))?
+    let token = if std.sys.Env.var_non_empty("ODST_TOKEN") is .Some(explicit) {
+        if start && explicit.len > LOCAL_TOKEN_LIMIT {
+            fail Failure { message: "ODST_TOKEN is too long for local discovery." }
+        }
+        explicit.clone()
+    } else if start {
+        let random = std.sys.Random.bytes(32) catch { _ => fail Failure { message: "Cannot generate a gateway token." } }
+        std.text.to_hex(random)
+    } else if url.is_none() {
+        session_token(origin.port)?
+    } else {
+        fail Failure { message: "Set ODST_TOKEN for the gateway at ODST_URL." }
     }
     Gateway { origin, token }
 }

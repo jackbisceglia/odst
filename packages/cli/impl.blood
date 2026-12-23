@@ -1,11 +1,17 @@
 namespace odst_cli
 
 priv fn run(gateway: Gateway, move command: Command, term: Terminal = Terminal {}) -> u8
-    needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    needs { Transport, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { Failure, std.sys.IoError } {
     match move command {
+        .Start => start_local(gateway, term)?,
+        .Ask { prompt, result } => {
+            let turn = submit(gateway, move prompt, move result)?
+            std.sys.Stdio.write_out("Started turn $turn.\n")?
+            0
+        },
         .Send { prompt, result } => {
-            let body = std.json.encode(StartTurn { prompt, outputPrompt: result })
-            let cursor = request<u64>(gateway, "/turns", .Some(body))?
+            let cursor = submit(gateway, move prompt, move result)?
             follow(gateway, cursor, .Turn, term)?
         },
         .Watch { after } => follow(gateway, after ?? 0, .Watch, term)?,
@@ -42,6 +48,12 @@ priv fn run(gateway: Gateway, move command: Command, term: Terminal = Terminal {
             follow(gateway, cursor, .Answer, term)?
         },
     }
+}
+
+priv fn submit(gateway: Gateway, move prompt: str, move result: Option<str>) -> u64
+    needs { Transport, std.sys.Clock } fails { Failure } {
+    let body = std.json.encode(StartTurn { prompt, outputPrompt: result })
+    request<u64>(gateway, "/turns", .Some(body))?
 }
 
 priv fn status(gateway: Gateway) -> odst.EngineStatus needs { Transport, std.sys.Clock } fails { Failure } {

@@ -12,7 +12,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "odst-cli"
+CLI = ROOT / "odst"
+SERVER = ROOT / "odst-server"
 
 
 class GatewayCase(unittest.TestCase):
@@ -30,7 +31,7 @@ class GatewayCase(unittest.TestCase):
         self.env = {"PATH": work.name, "ODST_PORT": str(self.port), "ODST_TOKEN": "test"}
 
     def start_gateway(self):
-        gateway = subprocess.Popen([ROOT / "odst", self.project], env=self.env)
+        gateway = subprocess.Popen([SERVER, self.project], env=self.env)
         self.addCleanup(gateway.wait, timeout=3)
         self.addCleanup(gateway.terminate)
         self.wait_for(lambda: self.get("/events/0") == [])
@@ -78,6 +79,81 @@ class GatewayCase(unittest.TestCase):
         return False
 
 
+class LocalSessionTest(GatewayCase):
+    def setUp(self):
+        super().setUp()
+        del self.env["ODST_TOKEN"]
+        self.env["XDG_RUNTIME_DIR"] = str(self.project)
+        self.session = self.project / "odst" / f"{self.port}.token"
+        self.transcript = self.project / "transcript"
+
+    def launch(self):
+        with self.transcript.open("w") as log:
+            process = subprocess.Popen([CLI, "start"], cwd=self.project, env=self.env,
+                                       stdout=log, stderr=subprocess.STDOUT)
+        self.addCleanup(process.wait, timeout=4)
+        self.addCleanup(process.terminate)
+        self.wait_for(lambda: process.poll() is not None or "Ctrl-C to stop" in self.transcript.read_text())
+        self.assertIsNone(process.poll(), self.transcript.read_text())
+        return process
+
+    def test_two_panes_without_environment_setup(self):
+        owner = self.launch()
+        self.assertEqual(self.session.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.session.stat().st_mode & 0o777, 0o600)
+        token = self.session.read_text()
+        self.assertRegex(token, r"^[0-9a-f]{64}$")
+        self.assertEqual(self.cli("ask", "handoff"), "Started turn 1.\n")
+        self.wait_for(lambda: "answer 3 once" in self.transcript.read_text())
+        self.assertIn("make test", self.cli("pending"))
+        self.assertIn("already running", self.cli("start", status=1))
+        self.assertIn("Running turn 1", self.cli("status"))
+        self.cli("answer", "2", "once")
+        self.cli("answer", "3", "once")
+        self.assertEqual(self.cli("send", "echo"), "echo\n")
+        self.wait_for(lambda: "#3 answered once" in self.transcript.read_text())
+        owner.send_signal(signal.SIGINT)
+        self.assertEqual(owner.wait(timeout=4), 0)
+        self.assertTrue(self.reaped())
+        self.assertFalse(self.session.exists())
+        self.assertNotIn(token, self.transcript.read_text())
+        self.assertIn("odst start", self.cli("status", status=1))
+
+    def test_explicit_gateway_never_uses_local_credentials(self):
+        self.launch()
+        self.env["ODST_URL"] = f"http://127.0.0.1:{self.port}"
+        self.assertIn("ODST_TOKEN", self.cli("ask", "echo", status=1))
+        self.assertIn("ODST_URL", self.cli("start", status=1))
+        self.env["ODST_TOKEN"] = "wrong"
+        self.assertIn("401", self.cli("status", status=1))
+
+    def test_lost_launcher_stops_server_and_invalidates_discovery(self):
+        owner = self.launch()
+        self.assertIn("Started turn", self.cli("ask", "handoff"))
+        token = self.session.read_text()
+        owner.kill()
+        owner.wait(timeout=3)
+        self.wait_for(self.reaped)
+        self.assertIn("odst start", self.cli("status", status=1))
+        self.launch()
+        self.assertNotEqual(self.session.read_text(), token)
+        self.assertIn("Started turn 1", self.cli("ask", "echo"))
+
+    def test_failed_start_does_not_leave_a_token(self):
+        self.env["PATH"] = str(self.project / "missing")
+        self.assertIn("Cannot start opencode", self.cli("start", status=1))
+        self.assertFalse(self.session.exists())
+
+    def test_session_file_never_follows_symlinks(self):
+        self.session.parent.mkdir(mode=0o700)
+        other = self.project / "other"
+        other.write_text("leave alone")
+        self.session.symlink_to(other)
+        self.cli("start", status=1)
+        self.assertIn("odst start", self.cli("status", status=1))
+        self.assertEqual(other.read_text(), "leave alone")
+
+
 class StartupTest(GatewayCase):
     def test_startup_timeout_reaps_the_agent_and_explains_the_failure(self):
         self.env["ODST_TEST_HANG"] = "1"
@@ -97,7 +173,7 @@ class StartupTest(GatewayCase):
             ({"PATH": str(self.project / "absent")}, self.project, "Cannot start opencode"),
         ):
             with self.subTest(message=message):
-                result = subprocess.run([ROOT / "odst", project], env={**self.env, **env},
+                result = subprocess.run([SERVER, project], env={**self.env, **env},
                                         capture_output=True, text=True, timeout=2)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)

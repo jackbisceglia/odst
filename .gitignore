@@ -1,5 +1,6 @@
 .blood/
 /odst
+/odst-server
 /odst-cli
 /build/
 __pycache__/

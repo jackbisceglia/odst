@@ -1,0 +1,62 @@
+namespace odst_cli
+
+priv const LOCAL_TOKEN_LIMIT: u64 = 4096
+
+priv fn session_directory() -> str needs { std.sys.Env } fails { Failure } {
+    if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(root) && root.starts_with("/") {
+        return "$root/odst"
+    }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else {
+        fail Failure { message: "Set XDG_RUNTIME_DIR or HOME to use a local gateway." }
+    }
+    if !home.starts_with("/") { fail Failure { message: "HOME must be an absolute path." } }
+    "$home/.odst"
+}
+
+priv fn check_directory(dir: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let stat = std.sys.Fs.lstat(dir)?
+    if stat.kind != .Dir || (stat.mode & 0o077) != 0 {
+        fail Failure { message: "Expected a private directory at ${label(dir)} (mode 0700)." }
+    }
+}
+
+priv fn session_token(port: u16) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let dir = session_directory()?
+    let missing = Failure { message: "No local gateway on port $port. Run `odst start` in the project first." }
+    check_directory(dir) catch { std.sys.IoError { .. } => fail missing, _ => ? }
+    let fd = std.sys.Fs.open("$dir/$port.token", .ReadNonBlockNoFollow) catch { _ => fail missing }
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) catch { _ => fail missing }
+    if stat.kind != .File || (stat.mode & 0o077) != 0 || stat.len == 0 || stat.len > LOCAL_TOKEN_LIMIT { fail missing }
+    // The launcher holds the exclusive lock for the lifetime of this gateway.
+    let .Err(std.sys.IoError { kind: .WouldBlock, .. }) = try std.sys.Fs.lock(fd, .SharedNonBlocking) else {
+        fail missing
+    }
+    let data = std.sys.Fs.read_exact_at(fd, 0, stat.len) catch { _ => fail missing }
+    std.text.from_utf8(data) catch { _ => fail missing }
+}
+
+priv fn claim_session(dir: str, port: u16) -> std.os.Fd
+    needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        std.sys.IoError { kind: .Exists, .. } => check_directory(dir)?,
+        _ => ?,
+    }
+    let path = std.path.OsPath.from_str("$dir/$port.token")
+    let fd = std.sys.Fs.open_mode_os(path, .ReadWriteCreateNoFollow, 0o600)?
+    try {
+        let info = std.sys.Fs.stat_fd(fd)?
+        if info.kind != .File || (info.mode & 0o077) != 0 {
+            fail Failure { message: "Expected a private ODST token file (mode 0600)." }
+        }
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } =>
+                fail Failure { message: "ODST is already running on port $port. Use `odst watch` to join." },
+            _ => ?,
+        }
+        std.sys.Fs.truncate(fd, 0)?
+    } catch {
+        error => { std.sys.Fs.close_quiet(move fd); fail error },
+    }
+    move fd
+}

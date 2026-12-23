@@ -14,7 +14,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
         }
         let cwd = std.sys.Env.arg(0) ?? ""
         if !cwd.starts_with("/") || std.sys.Env.arg(1).is_some() {
-            std.sys.Stdio.eprintln("Usage: odst /absolute/path/to/project")
+            std.sys.Stdio.eprintln("Usage: odst-server /absolute/path/to/project")
             return 1
         }
         let directory = std.sys.Fs.stat(cwd) catch {
@@ -37,11 +37,13 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer { std.sys.Signals.close(move signals) ?? () }
 
+        let parent = std.num.parse_u64(std.sys.Env.var("ODST_PARENT_PID") ?? "") ?? 0
         let options = http.ServeOptions { tick_ms: .Some(20), drain_ms: 250 }
         try {
             provide { odst.Engine.Live(cwd), Api(token) } {
-                std.sys.Stdio.eprintln("ODST listening on http://127.0.0.1:$port")
+                std.sys.Stdio.write_out("ODST listening on http://127.0.0.1:$port\n")?
                 http.serve_on_signals(listener, signals, options, { _ms =>
+                    if parent != 0 && (try std.sys.Process.kill(parent, 0)).is_err() { return .Stop }
                     odst.Engine.poll()
                     .Continue
                 })?

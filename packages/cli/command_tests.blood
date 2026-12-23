@@ -1,5 +1,10 @@
 namespace odst_cli
 
+priv layer TestClient = {
+    HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test,
+    std.sys.Env.Empty, std.sys.Fs.Empty, std.sys.Process.Test, std.sys.Signals.Test,
+}
+
 priv fn approval(number: u64) -> odst.Event {
     let permission = odst.Permission {
         action: "execute", title: "Build", command: "make test", cwd: "/work",
@@ -9,6 +14,8 @@ priv fn approval(number: u64) -> odst.Event {
 }
 
 test "the public command names and flags parse without a gateway" {
+    assert cli.parse<Command>(["start"])? is .Start
+    assert cli.parse<Command>(["ask", "hello"])? is .Ask { prompt: "hello", result: .None }
     let send = cli.parse<Command>(["send", "hello", "--result", "brief"])?
     assert send is .Send { prompt: "hello", result: .Some("brief") }
     assert cli.parse<Command>(["watch", "--after", "7"])? is .Watch { after: .Some(7) }
@@ -21,8 +28,20 @@ test "the public command names and flags parse without a gateway" {
     assert (try cli.parse<Command>(["watch", "--after", "-1"])).is_err()
 }
 
+test "ask returns the accepted turn without following its events" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
+        http.ClientStubCtrl.on_post("/turns", 202, "9")
+        assert run(test_gateway(), .Ask { prompt: "count", result: .Some("one number") })? == 0
+        assert http.ClientStubCtrl.request_count() == 1
+        let .Json { data } = http.ClientStubCtrl.requests()[0].body else { assert false; return }
+        let task = std.json.decode<StartTurn>(data)?
+        assert task.prompt == "count" && task.outputPrompt == .Some("one number")
+        assert std.sys.Stdio.Capture.stdout_text()? == "Started turn 9.\n"
+    }
+}
+
 test "send authenticates, encodes the standing instruction and follows the accepted cursor" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
         http.ClientStubCtrl.on_post("/turns", 202, "4")
         http.ClientStubCtrl.on_get("/events/4", 200, """
             [{"number":5,"change":{"Text":{"text":"done"}}},{"number":6,"change":"TurnFinished"}]
@@ -38,7 +57,7 @@ test "send authenticates, encodes the standing instruction and follows the accep
 }
 
 test "answer stops at its own failure even when a newer approval is already pending" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
         http.ClientStubCtrl.on_post("/permissions/2", 202, "3")
         http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/permissions", 200, [approval(6)])
         let events: Vec<odst.Event> = [
@@ -54,7 +73,7 @@ test "answer stops at its own failure even when a newer approval is already pend
 }
 
 test "answer shows requests which were already open and returns" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
         http.ClientStubCtrl.on_post("/permissions/2", 202, "4")
         http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/permissions", 200, [approval(3)])
         assert run(test_gateway(), .Answer { request: 2, option: "once" })? == 0
@@ -65,7 +84,7 @@ test "answer shows requests which were already open and returns" {
 }
 
 test "replay closes answered requests without offering another answer" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
         let events: Vec<odst.Event> = [
             approval(2),
             odst.Event { number: 3, change: .PermissionAnswered { request: 2, option: "once" } },
@@ -81,7 +100,7 @@ test "replay closes answered requests without offering another answer" {
 }
 
 test "cancel targets the observed turn and reports if it finished first" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
         http.ClientStubCtrl.on_get("/status", 200, r#"{"Running":{"turn":4}}"#)
         http.ClientStubCtrl.on_post("/turns/4/cancel", 202, "5")
         http.ClientStubCtrl.on_get("/events/5", 200, r#"[{"number":6,"change":"TurnFinished"}]"#)

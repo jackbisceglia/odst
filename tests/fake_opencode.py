@@ -25,6 +25,7 @@ def ask(request, tool):
 
 assert sys.argv[1:] == ["acp"]
 assert "ODST_TOKEN" not in os.environ
+assert "ODST_PARENT_PID" not in os.environ
 Path("agent.pid").write_text(str(os.getpid()))
 for line in sys.stdin:
     message = json.loads(line)

@@ -1,0 +1,62 @@
+namespace odst_cli
+
+priv fn spawn_gateway(token: str, cwd: str) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    let bin = std.path.parent(std.sys.Process.self_path()?) catch {
+        _ => fail Failure { message: "Cannot locate the directory containing odst." },
+    }
+    let cmd = std.sys.command("$bin/odst-server")
+    std.sys.arg(mut cmd, cwd)
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        if pair.0 != "ODST_TOKEN" && pair.0 != "ODST_PARENT_PID" { env.push("${pair.0}=${pair.1}") }
+    }
+    env.push("ODST_TOKEN=$token")
+    env.push("ODST_PARENT_PID=${std.sys.Process.pid()}")
+    cmd.env = .Some(move env)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    }) catch {
+        _ => fail Failure { message: "Cannot launch ${label(bin)}/odst-server. Install it beside the CLI." },
+    }
+}
+
+priv fn stop_gateway(move child: std.sys.IoChild) needs { std.sys.Process } {
+    if (std.sys.IoChild.try_wait(mut child) ?? .None).is_none() {
+        std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), std.os.SIGTERM) ?? ()
+        let _ = std.sys.IoChild.wait_within(mut child, 2_000_000_000) ?? .None
+    }
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn start_local(gateway: Gateway, term: Terminal) -> u8
+    needs { Transport, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { Failure, std.sys.IoError } {
+    let port = gateway.origin.port
+    let cwd = std.sys.Fs.resolve(".")?
+    let dir = session_directory()?
+    let session = claim_session(dir, port)?
+    defer std.sys.Fs.close_quiet(move session)
+    defer { std.sys.Fs.remove("$dir/$port.token") ?? () }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let child = spawn_gateway(gateway.token, cwd)?
+    defer stop_gateway(move child)
+    let banner = std.bytes.Bytes.new()
+    let ready = std.sys.IoChild.read_stdout_within(mut child, mut banner, 5_000_000_000) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail Failure { message: "Timed out starting odst-server." },
+        _ => ?,
+    }
+    if ready == 0 {
+        fail Failure { message: "The gateway could not start on port $port." }
+    }
+    std.sys.Fs.write_all(session, gateway.token)?
+    std.sys.Stdio.write_out("${paint(term, "1;36", "ODST")}  ${label(cwd)}  ·  port $port  ·  Ctrl-C to stop\n")?
+    let ui = Transcript { mode: .Watch, term }
+    defer { clear_progress(mut ui) ?? (); close_text(mut ui) ?? () }
+    let tail = Tail { cursor: 0 }
+    loop {
+        let _ = poll_events(gateway, mut ui, mut tail)?
+        if std.sys.Signals.wait(signals, .Some(200_000_000))?.is_some() { return 0 }
+    }
+}

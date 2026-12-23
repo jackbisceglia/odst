@@ -25,42 +25,60 @@ the gateway machine. Build both executables from the repository root.
 
 ```sh
 blood pkg fetch
-blood build server.main -o ./odst
-blood build odst_cli.main -o ./odst-cli
-./odst-cli --help
+blood build server.main -o ./odst-server
+blood build odst_cli.main -o ./odst
 ```
 
-The client only needs the `odst-cli` binary for its platform and the gateway
-connection settings. Run it from this directory or put it on your `PATH`.
-
-Start the server in the background so the client can reuse the token in the
-same shell. Replace `"$PWD"` with the absolute path of another checkout if needed.
-OpenCode uses the server's provider, credentials and tool permissions. Use a
-checkout you trust.
+Link the commands once in a directory on your `PATH`. `odst start` looks for
+`odst-server` beside the actual CLI binary. The links survive rebuilds.
 
 ```sh
-export ODST_TOKEN="$(openssl rand -hex 32)"
-printf '%s\n' "$ODST_TOKEN"  # copy privately for a second terminal
-./odst "$PWD" &
-gateway=$!
-
-./odst-cli status
-./odst-cli send 'What is this project?' --result 'Reply in one sentence.'
-./odst-cli send 'Which file should I read first?'
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/odst" "$HOME/.local/bin/odst"
+ln -s "$PWD/odst-server" "$HOME/.local/bin/odst-server"
 ```
 
-The first accepted prompt sets a standing result instruction. The default is
-`reply when finished`. Follow-ups use the same session and send only the new
-prompt. The model decides when a unit of work is finished.
-
-To follow from a second terminal, run these commands one at a time. Paste the
-token at the `read` prompt and press Enter.
+**Pane 1** — in a project you trust, start the gateway and watch the thread.
 
 ```sh
-read -rs ODST_TOKEN
-export ODST_TOKEN
-./odst-cli watch
+odst start
 ```
+
+**Pane 2** — from anywhere on the same machine, submit a prompt.
+
+```sh
+odst ask 'What is this project?'
+```
+
+`ask` returns the turn number immediately. When the turn finishes, ask a
+follow-up. Use `odst send 'Which file should I read first?'` to stream the
+reply in the second pane too. Run `odst watch` to attach another viewer.
+
+Ctrl-C in `odst start` stops the local gateway and OpenCode. Ctrl-C in a
+separate viewer or sender only detaches that client.
+
+The first prompt can set a standing result instruction with
+`--result 'Reply in one sentence.'`. The default is `reply when finished`.
+Follow-ups use the same session and send only the new prompt.
+
+### Local connections
+
+`odst start` generates a token and shares it with other clients for the same
+user and port. The launcher holds a lock on a private file under
+`$XDG_RUNTIME_DIR/odst` (falling back to `~/.odst`). It removes the file on
+shutdown. Clients ignore unlocked files. Set `ODST_PORT` in both panes to
+select a different port.
+
+An explicit `ODST_TOKEN` takes precedence. If you set one before `odst start`,
+the launcher shares that token in the same private file. Clients with
+`ODST_URL` set always require an explicit token. Unset both variables for
+automatic local setup.
+
+To run the HTTP server independently, set a fresh `ODST_TOKEN` and run
+`odst-server "$PWD"`. Give authorized clients the same token. A remote client
+only needs the `odst` binary for its platform and the connection settings.
+
+### Terminal output
 
 `watch` separates your prompts from OpenCode's replies. Both `send` and `watch`
 show tool activity in the terminal. A running call appears on a temporary line.
@@ -82,18 +100,17 @@ the gateway. Place it last in the `permissions` array.
 { "action": "read", "resource": "*", "effect": "ask" }
 ```
 
-Ask it to read a file with `./odst-cli send 'Read README.md'`.
-Press Ctrl-C in the client while the request is open. The gateway keeps running.
+With `odst start` running, ask it to read a file with `odst ask 'Read README.md'`.
+You can close the second pane and answer from another terminal.
 
 ```sh
-./odst-cli pending
-./odst-cli answer 4 once   # use the request number and option shown
-./odst-cli watch           # replay from the start, then follow
+odst pending
+odst answer 4 once   # use the request number and option shown
+odst watch           # replay from the start, then follow
 ```
 
 Turn and request numbers are event IDs. Text and tool updates use IDs too,
-so the numbers can skip. Another terminal can use the same commands with
-the same `ODST_TOKEN`.
+so the numbers can skip.
 Only one answer is accepted per request. If other requests were already open,
 `answer` shows the ones still pending and returns to the shell. Otherwise it
 follows the original turn through completion, failure or cancellation. OpenCode
@@ -111,16 +128,15 @@ contain sensitive data.
 ## Check or stop a turn
 
 ```sh
-./odst-cli status          # e.g. Running turn 1
-./odst-cli watch --after 2 # replay events after event 2 and keep following
-./odst-cli cancel 1        # stop only turn 1
+odst status          # e.g. Running turn 1
+odst watch --after 2 # replay events after event 2 and keep following
+odst cancel 1        # stop only turn 1
 ```
 
-Ctrl-C detaches the client. `cancel` without a number looks up the active turn
+`odst cancel` without a number looks up the active turn
 and sends its number, so a delayed request cannot stop a newer turn. ODST closes
 pending approvals and waits for OpenCode to finish cancelling. A client following
-the cancelled turn exits with code 130. To stop the gateway itself, run
-`kill "$gateway"` in the original shell.
+the cancelled turn exits with code 130.
 
 The gateway gives OpenCode 15 seconds to start. Ordinary work and approval waits
 have no timeout. If OpenCode ignores cancellation for 3 seconds or sends a
@@ -130,8 +146,9 @@ The new session receives that instruction with your next prompt. It has no prior
 conversation context. ODST never retries the interrupted work automatically.
 
 If the agent exits, startup fails or the protocol breaks, `status` and `watch`
-report why the agent is offline. You can still replay events until the gateway
-stops. Start a new gateway with a fresh token to continue.
+report why the agent is offline. `odst start` shows the last events and stops
+the local gateway. An independent `odst-server` keeps the transcript available
+until you stop it.
 
 ## Development checks
 

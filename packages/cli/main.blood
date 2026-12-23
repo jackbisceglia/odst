@@ -2,11 +2,11 @@ namespace odst_cli
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let command = cli.try_parse_env_as<Command>("odst-cli", "") catch {
+        let command = cli.try_parse_env_as<Command>("odst", "") catch {
             usage => return cli.report(move usage),
         }
         try {
-            let gateway = load_gateway()?
+            let gateway = load_gateway(command is .Start)?
             let term = terminal()
             if gateway.origin.host == "[::1]" && gateway.origin.scheme is .Http {
                 provide { http.TlsNone, Loopback6(gateway.origin.port) } {
@@ -20,7 +20,7 @@ pub fn main() -> u8 {
             }
         } catch {
             Failure { message } => { std.sys.Stdio.eprintln(message); 1 },
-            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Cannot write output ($kind)"); 1 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("ODST I/O failed at ${label(path)} ($kind)"); 1 },
         }
     }
 }

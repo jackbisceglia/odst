@@ -17,7 +17,7 @@ priv fn launch_opencode(cwd: str) -> std.sys.IoChild needs { std.sys.Process, st
     std.sys.in_dir(mut cmd, cwd)
     let env: Vec<str> = []
     for pair in std.sys.Env.vars() {
-        if pair.0 != "ODST_TOKEN" { env.push("${pair.0}=${pair.1}") }
+        if pair.0 != "ODST_TOKEN" && pair.0 != "ODST_PARENT_PID" { env.push("${pair.0}=${pair.1}") }
     }
     cmd.env = .Some(env)
     std.sys.spawn_io(cmd, std.sys.SpawnOptions {
