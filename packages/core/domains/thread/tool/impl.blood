@@ -1,0 +1,6 @@
+namespace odst
+
+pub fn Thread.tool(mut thread: Thread, move call: ToolCall) fails { ThreadError } {
+    if thread.status != .Running { fail .NoTurn }
+    record(mut thread, .ToolCall { call })
+}

@@ -3,31 +3,16 @@ namespace odst_cli
 @derive(Copy, Eq)
 priv enum Follow {
     Turn,
+    Answer,
     Watch,
     Cancel,
 }
 
-priv fn show(event: odst.Event, active: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let output = match event.change {
-        .TurnStarted { prompt } => "> ${readable(prompt)}\n",
-        .Text { text } => readable(text),
-        .PermissionRequested { permission } => permission_text(event.number, permission, active),
-        .PermissionAnswered { request, option } => "\n#$request answered ${label(option)}\n",
-        .PermissionWithdrawn { request } => "\n#$request withdrawn\n",
-        .TurnCancelRequested { turn } => "\nCancelling turn $turn.\n",
-        .TurnCancelled => "\nTurn cancelled.\n",
-        .TurnFinished => "\n",
-        .TurnFailed { reason } => {
-            std.sys.Stdio.eprintln("\nTurn failed. ${readable(reason)}")
-            return
-        },
-        .AgentRestarted { .. } => "\nOpenCode restarted with a fresh session.\n",
-    }
-    std.sys.Stdio.write_out(output)?
-}
-
-priv fn follow(gateway: Gateway, after: u64, mode: Follow) -> u8
+priv fn follow(gateway: Gateway, after: u64, mode: Follow, term: Terminal = Terminal {}) -> u8
     needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let ui = Transcript { mode, term }
+    begin(mut ui, after)?
+    defer { clear_progress(mut ui) ?? (); close_text(mut ui) ?? () }
     let cursor = after
     let check_at = 0u64
     loop {
@@ -38,6 +23,7 @@ priv fn follow(gateway: Gateway, after: u64, mode: Follow) -> u8
             check_at = std.sys.Clock.now() + 1_000_000_000
         }
         let events = request<Vec<odst.Event>>(gateway, "/events/$cursor", .None)?
+        if !events.is_empty() { clear_progress(mut ui)? }
         let pending: Option<Set<u64>> = .None
         for event in events {
             cursor = event.number
@@ -49,7 +35,7 @@ priv fn follow(gateway: Gateway, after: u64, mode: Follow) -> u8
                 pending = .Some(ids)
             }
             let active = if pending is .Some(ids) { ids.contains(cursor) } else { true }
-            show(event, active)?
+            show(mut ui, event, active)?
             if mode == .Watch { continue }
             match event.change {
                 .TurnFinished if mode == .Cancel => fail Failure { message: "The turn finished before cancellation took effect." },
@@ -60,6 +46,7 @@ priv fn follow(gateway: Gateway, after: u64, mode: Follow) -> u8
             }
         }
         if disconnected is .Some(reason) { fail offline(reason) }
+        progress(mut ui)?
         std.sys.Clock.sleep(std.time.millis(200))
     }
 }

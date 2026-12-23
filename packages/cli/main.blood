@@ -7,15 +7,16 @@ pub fn main() -> u8 {
         }
         try {
             let gateway = load_gateway()?
+            let term = terminal()
             if gateway.origin.host == "[::1]" && gateway.origin.scheme is .Http {
                 provide { http.TlsNone, Loopback6(gateway.origin.port) } {
-                    return run(gateway, move command)?
+                    return run(gateway, move command, term)?
                 }
             }
             let config = http.ClientFetchConfig { allow_http: gateway.origin.scheme is .Http, allow_private_ips: true }
             let trust = std.sys.Env.var_non_empty("SSL_CERT_FILE")
             provide { ClientRoots(trust), http.DnsLookup, http.ClientFetch(config), HttpTransport } {
-                run(gateway, move command)?
+                run(gateway, move command, term)?
             }
         } catch {
             Failure { message } => { std.sys.Stdio.eprintln(message); 1 },

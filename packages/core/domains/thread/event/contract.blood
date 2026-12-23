@@ -11,6 +11,7 @@ pub struct Event {
 pub enum Change {
     TurnStarted { prompt: str },
     Text { text: str },
+    ToolCall { call: ToolCall },
     PermissionRequested { permission: Permission },
     PermissionAnswered { request: u64, option: str },
     PermissionWithdrawn { request: u64 },

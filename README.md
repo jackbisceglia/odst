@@ -40,6 +40,7 @@ checkout you trust.
 
 ```sh
 export ODST_TOKEN="$(openssl rand -hex 32)"
+printf '%s\n' "$ODST_TOKEN"  # copy privately for a second terminal
 ./odst "$PWD" &
 gateway=$!
 
@@ -51,6 +52,25 @@ gateway=$!
 The first accepted prompt sets a standing result instruction. The default is
 `reply when finished`. Follow-ups use the same session and send only the new
 prompt. The model decides when a unit of work is finished.
+
+To follow from a second terminal, run these commands one at a time. Paste the
+token at the `read` prompt and press Enter.
+
+```sh
+read -rs ODST_TOKEN
+export ODST_TOKEN
+./odst-cli watch
+```
+
+`watch` separates your prompts from OpenCode's replies. Both `send` and `watch`
+show tool activity in the terminal. A running call appears on a temporary line.
+Completed calls leave a `✓`, failed calls a `×`. A call that ends without a
+reported result keeps its `…`. Commands, paths and search patterns can contain
+sensitive information. Tool events omit raw output.
+
+Redirecting `send` or `answer` keeps the reply in plain text on stdout and sends
+tool summaries to stderr. Redirecting `watch` includes tools in the transcript.
+Set `NO_COLOR=1` to disable terminal styling and the temporary progress line.
 
 ## Try the handoff
 
@@ -67,11 +87,13 @@ Press Ctrl-C in the client while the request is open. The gateway keeps running.
 
 ```sh
 ./odst-cli pending
-./odst-cli answer 2 once   # use the request number and option shown
+./odst-cli answer 4 once   # use the request number and option shown
 ./odst-cli watch           # replay from the start, then follow
 ```
 
-Another terminal can use the same commands with the same `ODST_TOKEN`.
+Turn and request numbers are event IDs. Text and tool updates use IDs too,
+so the numbers can skip. Another terminal can use the same commands with
+the same `ODST_TOKEN`.
 Only one answer is accepted per request. If other requests were already open,
 `answer` shows the ones still pending and returns to the shell. Otherwise it
 follows the original turn through completion, failure or cancellation. OpenCode
@@ -152,6 +174,7 @@ The core contracts describe the state behind these routes.
 - [Result](packages/core/domains/result/contract.blood) defines the text instruction.
 - [Thread](packages/core/domains/thread/contract.blood) holds the conversation state and defines its errors.
   - [Event](packages/core/domains/thread/event/contract.blood) lists the changes a client can replay.
+  - [Tool call](packages/core/domains/thread/tool/contract.blood) records the tool ID, name, short detail and status.
   - [Permission](packages/core/domains/thread/permission/contract.blood) describes a request and its choices.
 
 ## Limits of the experiment

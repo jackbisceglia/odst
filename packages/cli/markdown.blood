@@ -1,0 +1,57 @@
+namespace odst_cli
+
+priv struct Markdown {
+    pending: str = "",
+    fenced: bool = false,
+}
+
+// Hold just an unfinished span across ACP chunks. Unmatched markup stays literal.
+priv fn markdown(mut md: Markdown, chunk: str, finish: bool = false) -> str {
+    let text = "${md.pending}$chunk"
+    md.pending = ""
+    let out = std.text.with_capacity(text.len)
+    let i = 0u64
+    let start = 0u64
+    while i < text.len {
+        let c = text.byte(i)
+        if c != '`' && (md.fenced || (c != '*' && c != '[')) { i += 1; continue }
+        let rest: view str = text[i..text.len]
+        if rest.starts_with("```") {
+            md.fenced = !md.fenced
+            i += 3
+            continue
+        }
+        let wait = !finish && rest.len <= 512 && !rest.contains("\n")
+        if wait && (rest == "*" || rest == "`" || rest == "``") { break }
+        if md.fenced || (c == '*' && !rest.starts_with("**")) { i += 1; continue }
+        let marker = if c == '*' { "**" } else if c == '[' { "](" } else { "`" }
+        let from = i + if c == '*' { 2u64 } else { 1u64 }
+        let limit = std.bytes.find(text, from, std.num.min(text.len, i + 513), "\n")
+        let end = std.bytes.find(text, from, limit, marker)
+        if end == limit {
+            if wait { break }
+            i = from
+            continue
+        }
+        if c == '[' {
+            let close = std.bytes.find(text, end + 2, limit, ")")
+            if close == limit {
+                if wait { break }
+                i += 1
+                continue
+            }
+            out.push(text[start..i])
+            out.push("\x1b[4m${text[from..end]}\x1b[0m \x1b[2m(${text[end + 2..close]})\x1b[0m")
+            i = close + 1
+        } else {
+            out.push(text[start..i])
+            let style = if c == '*' { "1" } else { "36" }
+            out.push("\x1b[${style}m${text[from..end]}\x1b[0m")
+            i = end + marker.len
+        }
+        start = i
+    }
+    out.push(text[start..i])
+    md.pending = text[i..text.len].clone()
+    out
+}

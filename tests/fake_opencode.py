@@ -78,6 +78,19 @@ for line in sys.stdin:
         elif task == "echo":
             update("agent_message_chunk", content={"type": "text", "text": prompt})
             send(id=key, result={"stopReason": "end_turn"})
+        elif task == "tools":
+            update("tool_call", toolCallId="r", name="read", kind="read", status="pending")
+            update("tool_call_update", toolCallId="r", status="in_progress",
+                   locations=[{"path": str(Path.cwd() / "README.md")}])
+            update("tool_call_update", toolCallId="r", status="completed", rawOutput="private")
+            update("tool_call", toolCallId="s", name="shell", kind="execute", status="in_progress",
+                   rawInput={"command": "make test", "env": "private"})
+            update("tool_call_update", toolCallId="s", status="in_progress", rawOutput="private")
+            update("tool_call_update", toolCallId="s", status="failed")
+            for text in ("**One", " failure**.\n"):
+                update("agent_message_chunk", content={"type": "text", "text": text})
+            send(id=key, result={"stopReason": "end_turn"})
+            break
         elif task == "previews":
             update("tool_call", toolCallId="mcp", kind="other", title="execute",
                    rawInput={"code": "tools.demo.describe()", "env": "secret"})

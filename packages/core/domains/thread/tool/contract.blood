@@ -1,0 +1,17 @@
+namespace odst
+
+@derive(std.Json, Eq)
+pub struct ToolCall {
+    pub id: str,
+    pub name: str,
+    pub detail: str,
+    pub status: ToolStatus,
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum ToolStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+}

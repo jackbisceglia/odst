@@ -7,6 +7,7 @@ priv struct Session {
     status: EngineStatus = .Starting,
     request_ids: Map<u64, str>,
     previews: Map<str, Permission> = Map.new(),
+    tools: Map<str, ToolCall> = Map.new(),
     stream: JsonStream,
 }
 
@@ -94,6 +95,7 @@ priv fn finish(mut session: Session, move error: Option<str>) fails { ThreadErro
 priv fn clear_turn(mut session: Session) {
     session.request_ids.clear()
     session.previews.clear()
+    session.tools.clear()
     session.status = .Idle
 }
 
@@ -174,6 +176,7 @@ priv fn permission(mut session: Session, params: std.json.Cursor, move id: str) 
         return
     }
     let request = preview(session, params.field("toolCall")?)?
+    if request.title.is_empty() { request.title = "Permission requested" }
     let choices = params.field("options")?
     while choices.next_elem()? is .Some(choice) {
         request.options.push(Choice {

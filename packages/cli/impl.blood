@@ -1,14 +1,14 @@
 namespace odst_cli
 
-priv fn run(gateway: Gateway, move command: Command) -> u8
+priv fn run(gateway: Gateway, move command: Command, term: Terminal = Terminal {}) -> u8
     needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     match move command {
         .Send { prompt, result } => {
             let body = std.json.encode(StartTurn { prompt, outputPrompt: result })
             let cursor = request<u64>(gateway, "/turns", .Some(body))?
-            follow(gateway, cursor, .Turn)?
+            follow(gateway, cursor, .Turn, term)?
         },
-        .Watch { after } => follow(gateway, after ?? 0, .Watch)?,
+        .Watch { after } => follow(gateway, after ?? 0, .Watch, term)?,
         .Status => {
             let state = status(gateway)?
             let message = match state {
@@ -29,7 +29,7 @@ priv fn run(gateway: Gateway, move command: Command) -> u8
                 number
             }
             let cursor = request<u64>(gateway, "/turns/$id/cancel", .Some("{}"))?
-            follow(gateway, cursor, .Cancel)?
+            follow(gateway, cursor, .Cancel, term)?
         },
         .Pending => {
             if !show_pending(gateway, std.u64.MAX)? { let _ = status(gateway)? }
@@ -39,7 +39,7 @@ priv fn run(gateway: Gateway, move command: Command) -> u8
             let body = std.json.encode(Answer { option })
             let cursor = request<u64>(gateway, "/permissions/$number", .Some(body))?
             if show_pending(gateway, cursor)? { return 0 }
-            follow(gateway, cursor, .Turn)?
+            follow(gateway, cursor, .Answer, term)?
         },
     }
 }
@@ -58,8 +58,8 @@ priv fn show_pending(gateway: Gateway, before: u64) -> bool
     needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     let shown = false
     for event in request<Vec<odst.Event>>(gateway, "/permissions", .None)? {
-        if event.number < before {
-            show(event, true)?
+        if event.number < before && event.change is .PermissionRequested { permission } {
+            std.sys.Stdio.write_out(permission_text(event.number, permission, true))?
             shown = true
         }
     }

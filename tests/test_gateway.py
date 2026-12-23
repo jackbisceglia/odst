@@ -109,6 +109,25 @@ class GatewayTest(GatewayCase):
         self.start_gateway()
         self.wait_for(lambda: self.get("/status") == "Idle")
 
+    def test_tool_activity_is_replayable_and_does_not_pollute_piped_answers(self):
+        sent = subprocess.run([CLI, "send", "tools"], env=self.env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual(sent.stdout, "**One failure**.\n")
+        self.assertIn("✓ read", sent.stderr)
+        self.assertIn("× shell", sent.stderr)
+        self.wait_for(self.reaped)
+        events = self.get("/events/0")
+        self.assertNotIn("private", json.dumps(events))
+        calls = [e["change"]["ToolCall"]["call"] for e in events if "ToolCall" in e["change"]]
+        self.assertEqual([c["status"] for c in calls], ["Pending", "Running", "Completed", "Running", "Failed"])
+        replay = self.cli("watch", status=1)
+        for output in (sent.stderr, replay):
+            self.assertNotIn("\x1b", output)
+            self.assertEqual(output.count("README.md"), 1)
+            self.assertEqual(output.count("make test"), 1)
+        self.assertIn("**One failure**.", replay)
+        self.assertIn("make test", self.cli("watch", "--after", str(events[4]["number"]), status=1))
+
     def test_handoff_after_a_large_tool_update(self):
         sender = subprocess.Popen([CLI, "send", "handoff"], env=self.env, stdout=subprocess.DEVNULL)
         try:
@@ -148,7 +167,7 @@ class GatewayTest(GatewayCase):
             [CLI, "send", "previews"], env=self.env, stdout=log, stderr=subprocess.PIPE, text=True
         ) as sender:
             try:
-                self.wait_for(lambda: "answer 3 once" in output.read_text())
+                self.wait_for(lambda: "answer 4 once" in output.read_text())
                 pending = self.cli("pending")
                 self.assertIn("Running turn 1", self.cli("status"))
                 self.assertIn("409", self.cli("cancel", "2", status=1))
@@ -166,7 +185,7 @@ class GatewayTest(GatewayCase):
         self.assertNotIn("secret", json.dumps(events))
         self.assertEqual(events[-1]["change"], "TurnCancelled")
         self.assertEqual(self.get("/status"), "Idle")
-        self.assertIn("409", self.cli("answer", "2", "once", status=1))
+        self.assertIn("409", self.cli("answer", "3", "once", status=1))
         self.assertEqual(self.cli("send", "echo"), "echo\n")
 
     def test_withdrawal_is_replayed_and_cannot_be_answered(self):
