@@ -1,0 +1,85 @@
+namespace odst_cli
+
+priv fn run(gateway: Gateway, move command: Command, term: Terminal = Terminal {}) -> u8
+    needs { Transport, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { Failure, std.sys.IoError } {
+    match move command {
+        .Start => start_local(gateway, term)?,
+        .Ask { prompt, result } => {
+            let turn = submit(gateway, move prompt, move result)?
+            std.sys.Stdio.write_out("Started turn ${label(turn.id)}.\n")?
+            0
+        },
+        .Send { prompt, result } => {
+            let turn = submit(gateway, move prompt, move result)?
+            follow(gateway, turn.cursor, .Turn { id: turn.id }, term)?
+        },
+        .Watch { after } => follow(gateway, after ?? 0, .Watch, term)?,
+        .Status => {
+            let state = status(gateway)?
+            let message = match state {
+                .Starting => "Starting",
+                .Idle => "Idle",
+                .Running { turn } => "Running turn ${label(turn.id)}",
+                .Cancelling { turn } => "Cancelling turn ${label(turn.id)}",
+                .Offline { reason } => fail offline(reason),
+            }
+            std.sys.Stdio.write_out("$message\n")?
+            0
+        },
+        .Cancel { turn } => {
+            let id = if turn is .Some(explicit) { explicit } else {
+                let .Running { turn: active } = status(gateway)? else {
+                    fail Failure { message: "No running turn to cancel." }
+                }
+                active.id
+            }
+            if !odst.valid_action_id(id) {
+                fail Failure { message: "Use the full turn ID from `odst status`." }
+            }
+            let cursor = request<u64>(gateway, "/turns/$id/cancel", .Some("{}"))?
+            follow(gateway, cursor, .Cancel, term)?
+        },
+        .Pending => {
+            if !show_pending(gateway, std.u64.MAX)? { let _ = status(gateway)? }
+            0
+        },
+        .Answer { request: id, option } => {
+            if !odst.valid_action_id(id) {
+                fail Failure { message: "Use the full request ID from `odst pending`." }
+            }
+            let body = std.json.encode(Answer { option })
+            let cursor = request<u64>(gateway, "/permissions/$id", .Some(body))?
+            if show_pending(gateway, cursor)? { return 0 }
+            follow(gateway, cursor, .Answer, term)?
+        },
+    }
+}
+
+priv fn submit(gateway: Gateway, move prompt: str, move result: Option<str>) -> odst.Turn
+    needs { Transport, std.sys.Clock } fails { Failure } {
+    let body = std.json.encode(StartTurn { prompt, outputPrompt: result })
+    request<odst.Turn>(gateway, "/turns", .Some(body))?
+}
+
+priv fn status(gateway: Gateway) -> odst.EngineStatus needs { Transport, std.sys.Clock } fails { Failure } {
+    let state = request<odst.EngineStatus>(gateway, "/status", .None)?
+    if state is .Offline { reason } { fail offline(reason) }
+    state
+}
+
+priv fn offline(reason: str) -> Failure {
+    Failure { message: "Agent offline. ${label(reason)}" }
+}
+
+priv fn show_pending(gateway: Gateway, before: u64) -> bool
+    needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let shown = false
+    for event in request<Vec<odst.Event>>(gateway, "/permissions", .None)? {
+        if event.number < before && event.change is .PermissionRequested { request: id, permission } {
+            std.sys.Stdio.write_out(permission_text(id, permission, true))?
+            shown = true
+        }
+    }
+    shown
+}

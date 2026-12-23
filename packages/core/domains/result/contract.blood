@@ -1,0 +1,5 @@
+namespace odst
+
+pub struct Result {
+    pub instruction: str = "reply when finished",
+}

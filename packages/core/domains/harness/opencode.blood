@@ -1,0 +1,194 @@
+namespace odst
+
+priv struct Session {
+    thread: Thread,
+    cwd: str,
+    id: str = "",
+    status: EngineStatus = .Starting,
+    request_ids: Map<str, str>,
+    previews: Map<str, Permission> = Map.new(),
+    tools: Map<str, ToolCall> = Map.new(),
+    stream: JsonStream,
+}
+
+priv fn launch_opencode(cwd: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command("opencode")
+    std.sys.arg(mut cmd, "acp")
+    std.sys.in_dir(mut cmd, cwd)
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        if pair.0 != "ODST_TOKEN" && pair.0 != "ODST_PARENT_PID" { env.push("${pair.0}=${pair.1}") }
+    }
+    cmd.env = .Some(env)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+priv fn request(id: u64, method: str, params: str) -> str {
+    """
+    {"jsonrpc":"2.0","id":$id,"method":"$method","params":$params}
+    """
+}
+
+priv fn new_session(cwd: str, move thread: Thread) -> Session {
+    let stream = new_json_stream()
+    queue_json(mut stream, request(1, "initialize", r#"{"protocolVersion":1,"clientCapabilities":{}}"#))
+    Session { thread, cwd: cwd.clone(), request_ids: Map.new(), stream }
+}
+
+priv fn send_prompt(mut session: Session, turn: Turn, prompt: str) {
+    // IDs 1 and 2 belong to initialize and session/new.
+    let id = turn.cursor + 2
+    session.status = .Running { turn: turn.clone() }
+    let session_id = std.json.encode(session.id)
+    let text = std.json.encode(prompt)
+    let params = """
+        {"sessionId":$session_id,"prompt":[{"type":"text","text":$text}]}
+        """
+    queue_json(mut session.stream, request(id, "session/prompt", params))
+}
+
+priv fn send_answer(mut session: Session, id: str, option: str) {
+    let selected = std.json.encode(option)
+    queue_json(mut session.stream, """
+        {"jsonrpc":"2.0","id":$id,"result":{"outcome":{"outcome":"selected","optionId":$selected}}}
+        """)
+}
+
+priv fn poll_session(mut session: Session, mut child: std.sys.IoChild) -> StreamEnd {
+    try {
+        let batch = poll_json(mut session.stream, mut child)?
+        for line in batch.messages {
+            receive(mut session, std.json.Cursor.new(line))?
+            if session.status is .Offline { .. } { return .Open }
+        }
+        move batch.end
+    } catch {
+        std.sys.IoError { kind, path } => .Disconnected { reason: "Agent I/O failed ($path, $kind)" },
+        std.json.Bad { .. } => .Disconnected { reason: "Invalid ACP message" },
+        ThreadError.NoTurn => .Disconnected { reason: "No active turn for ACP message" },
+        ThreadError.EmptyPrompt | ThreadError.ResultAlreadySet | ThreadError.Busy |
+        ThreadError.EmptyResult | ThreadError.StaleTurn | ThreadError.StaleRequest |
+        ThreadError.InvalidChoice | ThreadError.UnknownCursor =>
+            .Disconnected { reason: "Unexpected agent state" },
+    }
+}
+
+priv fn prompt_id(session: Session) -> Option<u64> {
+    match session.status {
+        .Running { turn } | .Cancelling { turn } => .Some(turn.cursor + 2),
+        _ => .None,
+    }
+}
+
+priv fn disconnect(mut session: Session, reason: str) {
+    if prompt_id(session).is_some() { finish(mut session, .Some(reason.clone())) ?? () }
+    session.status = .Offline { reason: reason.clone() }
+}
+
+priv fn finish(mut session: Session, move error: Option<str>) fails { ThreadError } {
+    session.thread.finish(move error)?
+    clear_turn(mut session)
+}
+
+priv fn clear_turn(mut session: Session) {
+    session.request_ids.clear()
+    session.previews.clear()
+    session.tools.clear()
+    session.status = .Idle
+}
+
+priv fn receive(mut session: Session, msg: std.json.Cursor) fails { std.json.Bad, ThreadError } {
+    if msg.opt_str("method")? is .Some(method) {
+        if method == "session/update" {
+            update(mut session, msg.field("params")?)?
+        } else if method == "$/cancel_request" {
+            let key = msg.field("params")?.field("requestId")?
+            withdraw_request(mut session, rpc_id(key)?)?
+        } else if msg.opt_field("id")? is .Some(key) {
+            let id = rpc_id(key)?
+            if method == "session/request_permission" {
+                permission(mut session, msg.field("params")?, move id)?
+            } else {
+                queue_json(mut session.stream, """
+                    {"jsonrpc":"2.0","id":$id,"error":{"code":-32601,"message":"Method not found"}}
+                    """)
+            }
+        }
+        return
+    }
+
+    let id = msg.field("id")?.as_u64()?
+    if msg.opt_field("error")? is .Some(err) {
+        let reason = err.field("message")?.as_str()?
+        if prompt_id(session) == .Some(id) {
+            finish(mut session, .Some(reason))?
+        } else if id == 1 || id == 2 {
+            disconnect(mut session, reason)
+        }
+        return
+    }
+    let result = msg.field("result")?
+    if id == 1 && session.status is .Starting {
+        if result.field("protocolVersion")?.as_u64()? != 1 {
+            disconnect(mut session, "Unsupported ACP version")
+            return
+        }
+        let cwd = std.json.encode(session.cwd)
+        let params = """
+            {"cwd":$cwd,"mcpServers":[]}
+            """
+        queue_json(mut session.stream, request(2, "session/new", params))
+    } else if id == 2 && session.status is .Starting {
+        session.id = result.field("sessionId")?.as_str()?
+        if session.id.is_empty() { disconnect(mut session, "Empty ACP session ID") }
+        else { session.status = .Idle }
+    } else if prompt_id(session) == .Some(id) {
+        let reason = result.field("stopReason")?.as_str()?
+        if reason == "cancelled" {
+            end_turn(mut session.thread, .TurnCancelled)?
+            clear_turn(mut session)
+        } else {
+            finish(mut session, if reason == "end_turn" { .None } else { .Some(reason) })?
+        }
+    }
+}
+
+priv fn update(mut session: Session, params: std.json.Cursor) fails { std.json.Bad, ThreadError } {
+    if prompt_id(session).is_none() || params.field("sessionId")?.as_str()? != session.id { return }
+    let update = params.field("update")?
+    let kind = update.field("sessionUpdate")?.as_str()?
+    if kind == "tool_call" || kind == "tool_call_update" {
+        remember_tool(mut session, update)?
+        return
+    }
+    if kind != "agent_message_chunk" { return }
+    let content = update.field("content")?
+    if content.field("type")?.as_str()? == "text" {
+        session.thread.text(content.field("text")?.as_str()?)?
+    }
+}
+
+priv fn permission(mut session: Session, params: std.json.Cursor, move id: str) fails { std.json.Bad, ThreadError } {
+    if !(session.status is .Running { .. }) || params.field("sessionId")?.as_str()? != session.id {
+        send_cancelled(mut session, id)
+        return
+    }
+    let request = preview(session, params.field("toolCall")?)?
+    if request.title.is_empty() { request.title = "Permission requested" }
+    let choices = params.field("options")?
+    while choices.next_elem()? is .Some(choice) {
+        request.options.push(Choice {
+            id: choice.field("optionId")?.as_str()?,
+            name: choice.field("name")?.as_str()?,
+            kind: choice.str_or("kind", "")?,
+        })
+    }
+    if request.options.is_empty() {
+        send_cancelled(mut session, id)
+        return
+    }
+    let request_id = session.thread.ask(move request)?
+    session.request_ids.insert(move request_id, move id)
+}

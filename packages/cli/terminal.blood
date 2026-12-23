@@ -1,0 +1,80 @@
+namespace odst_cli
+
+priv fn hidden(c: std.text.Char) -> bool {
+    c != ' ' && (std.text.char_width(c) == 0 || std.text.is_whitespace(c) || c == 0xad)
+}
+
+priv fn readable(text: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    let i = 0u64
+    while i < text.len {
+        let first = std.text.decode_char(text, i)
+        if hidden(first.c) {
+            if first.c == '\n' || first.c == '\t' { out.push_char(first.c) }
+            i += first.len
+        } else {
+            let end = std.text.next_grapheme(text, i)
+            out.push(text[i..end])
+            i = end
+        }
+    }
+    out
+}
+
+priv fn label(text: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    for c in text.chars() {
+        match c {
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            _ if !hidden(c) => out.push_char(c),
+            _ if c < 256 => { out.push("\\x"); out.push_hex_u64(c.to_u64(), 2) },
+            _ if c < 65536 => { out.push("\\u"); out.push_hex_u64(c.to_u64(), 4) },
+            _ => { out.push("\\U"); out.push_hex_u64(c.to_u64(), 8) },
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum Display {
+    Pipe,
+    Plain,
+    Color,
+}
+
+@derive(Copy)
+priv struct Terminal {
+    display: Display = .Pipe,
+    width: u64 = 80,
+}
+
+priv fn terminal() -> Terminal needs { std.sys.Stdio, std.sys.Env, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(1) { return Terminal {} }
+    let plain = std.sys.Env.var_non_empty("NO_COLOR").is_some() || std.sys.Env.var("TERM") == .Some("dumb")
+    let stdout = std.os.from_raw(1)
+    let size = try std.sys.Tty.winsize(stdout)
+    let _ = std.os.into_raw(move stdout)
+    let cols = if size is .Ok(s) && s.cols > 0 { s.cols.to_u64() } else { 80u64 }
+    Terminal { display: if plain { .Plain } else { .Color }, width: cols - 1 }
+}
+
+priv fn paint(term: Terminal, style: str, text: str) -> str {
+    if term.display == .Color { "\x1b[${style}m$text\x1b[0m" } else { text.clone() }
+}
+
+priv fn clip(text: str, width: u64) -> str {
+    if std.text.str_width(text) <= width { return text.clone() }
+    if width == 0 { return "" }
+    let cells = 0u64
+    let i = 0u64
+    while i < text.len {
+        let cluster = std.text.cluster_at(text, i)
+        if cells + cluster.width >= width { break }
+        cells += cluster.width
+        i = cluster.end
+    }
+    "${text[0..i]}…"
+}

@@ -1,0 +1,43 @@
+namespace odst
+
+test "OpenCode tool updates keep only changes to the activity summary" {
+    let session = connected()?
+    let _ = start_turn(mut session, "check", .None)?
+    for fields in [
+        r#""sessionUpdate":"tool_call","status":"pending","name":"shell","kind":"execute","title":"shell""#,
+        r#""sessionUpdate":"tool_call_update","status":"in_progress","rawInput":{"command":"pwd","env":"private"}"#,
+        r#""sessionUpdate":"tool_call_update","status":"in_progress","rawOutput":"private""#,
+        r#""sessionUpdate":"tool_call_update","status":"completed","content":[{"type":"content","text":"private"}]"#,
+        r#""sessionUpdate":"tool_call_update","status":"completed""#,
+    ] {
+        update(mut session, std.json.Cursor.new("""
+            {"sessionId":"demo","update":{"toolCallId":"a",$fields}}
+            """))?
+    }
+    let events = session.thread.events_after(1)?
+    assert events.len() == 3 && session.previews.is_empty()
+    assert events[0].change is .ToolCall { call: ToolCall { name: "shell", detail: "", status: .Pending, .. } }
+    assert events[1].change is .ToolCall { call: ToolCall { detail: "pwd", status: .Running, .. } }
+    assert events[2].change is .ToolCall { call: ToolCall { id: "a", detail: "pwd", status: .Completed, .. } }
+    assert !std.json.encode(events).contains("private")
+    finish(mut session, .None)?
+    assert session.tools.is_empty()
+}
+
+test "search patterns, paths and failures survive interleaved activity" {
+    let session = connected()?
+    let _ = start_turn(mut session, "search", .None)?
+    for tool in [
+        r#"{"toolCallId":"a","name":"grep","kind":"search","rawInput":{"pattern":"needle"}}"#,
+        r#"{"toolCallId":"b","kind":"read","locations":[{"path":"/work/docs/file"}]}"#,
+        r#"{"toolCallId":"a","status":"completed"}"#,
+        r#"{"toolCallId":"b","status":"failed"}"#,
+        r#"{"toolCallId":"c","rawOutput":"ignored"}"#,
+    ] {
+        remember_tool(mut session, std.json.Cursor.new(tool))?
+    }
+    let events = session.thread.events_after(3)?
+    assert events.len() == 2
+    assert events[0].change is .ToolCall { call: ToolCall { name: "grep", detail: "needle", status: .Completed, .. } }
+    assert events[1].change is .ToolCall { call: ToolCall { name: "read", detail: "docs/file", status: .Failed, .. } }
+}

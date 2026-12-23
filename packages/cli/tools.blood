@@ -1,0 +1,49 @@
+namespace odst_cli
+
+priv fn tool_row(term: Terminal, call: odst.ToolCall) -> str {
+    let (symbol, color) = match call.status {
+        .Pending | .Running => ("…", "33"),
+        .Completed => ("✓", "32"),
+        .Failed => ("×", "31"),
+    }
+    let name = label(call.name)
+    let detail = label(call.detail)
+    let gap = " ".repeat(10u64 - std.num.min(8u64, std.text.str_width(name)))
+    let row = if detail.is_empty() { name.clone() } else { "$name$gap$detail" }
+    let width = if term.display == .Pipe { 140u64 } else { term.width }
+    let body = clip(row, width - std.num.min(width, 4u64))
+    let style = if call.status == .Failed { "31" } else { "2" }
+    "  ${paint(term, color, symbol)} ${paint(term, style, body)}"
+}
+
+priv fn tool_update(mut ui: Transcript, call: odst.ToolCall) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ui.term.display != .Pipe || ui.mode == .Watch {
+        if ui.block == .Text {
+            close_text(mut ui)?
+            std.sys.Stdio.write_out("\n")?
+        }
+        if ui.block != .Permission { ui.block = .Tools }
+    }
+    for i in 0..ui.tools.len() {
+        if ui.tools[i].id == call.id {
+            let _ = ui.tools.try_remove(i)
+            break
+        }
+    }
+    if call.status == .Running || call.status == .Pending {
+        ui.tools.push(call.clone())
+    } else {
+        tool_line(mut ui, call)?
+    }
+}
+
+priv fn tool_line(mut ui: Transcript, call: odst.ToolCall) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let row = tool_row(ui.term, call)
+    if ui.term.display == .Pipe && ui.mode != .Watch {
+        std.sys.Stdio.eprintln(row)
+        return
+    }
+    close_text(mut ui)?
+    std.sys.Stdio.write_out("$row\n")?
+    ui.block = .Tools
+}

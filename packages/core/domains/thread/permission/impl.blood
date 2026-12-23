@@ -1,0 +1,41 @@
+namespace odst
+
+pub fn Thread.permissions(thread: Thread) -> Vec<Event> {
+    [thread.history[id - 1].clone() for id in thread.pending]
+}
+
+pub fn Thread.ask(mut thread: Thread, move permission: Permission) -> str fails { ThreadError } {
+    if thread.status != .Running { fail .NoTurn }
+    let request = next_action_id(thread)
+    record(mut thread, .PermissionRequested { request: request.clone(), permission })
+    thread.pending.push(thread.cursor())
+    request
+}
+
+priv fn pending_index(thread: Thread, request: str) -> u64 fails { ThreadError } {
+    for i in 0..thread.pending.len() {
+        let event = thread.history[thread.pending[i] - 1]
+        if event.change is .PermissionRequested { request: id, .. } && id == request { return i }
+    }
+    fail .StaleRequest
+}
+
+pub fn Thread.withdraw(mut thread: Thread, request: str) fails { ThreadError } {
+    let i = pending_index(thread, request)?
+    let _ = thread.pending.try_remove(i)
+    record(mut thread, .PermissionWithdrawn { request: request.clone() })
+}
+
+pub fn Thread.answer(mut thread: Thread, request: str, option: str) fails { ThreadError } {
+    let i = pending_index(thread, request)?
+    let event = thread.history[thread.pending[i] - 1]
+    let .PermissionRequested { permission, .. } = event.change else { fail .StaleRequest }
+    for choice in permission.options {
+        if choice.id == option {
+            let _ = thread.pending.try_remove(i)
+            record(mut thread, .PermissionAnswered { request: request.clone(), option: option.clone() })
+            return
+        }
+    }
+    fail .InvalidChoice
+}

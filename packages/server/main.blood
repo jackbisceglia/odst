@@ -1,0 +1,64 @@
+namespace server
+
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let .Some(token) = std.sys.Env.var_non_empty("ODST_TOKEN") else {
+            std.sys.Stdio.eprintln("Set ODST_TOKEN to a private bearer token.")
+            return 1
+        }
+        for i in 0..token.len {
+            if token.byte(i) < 0x21 || token.byte(i) > 0x7e {
+                std.sys.Stdio.eprintln("ODST_TOKEN must use visible ASCII characters without spaces.")
+                return 1
+            }
+        }
+        let cwd = std.sys.Env.arg(0) ?? ""
+        if !cwd.starts_with("/") || std.sys.Env.arg(1).is_some() {
+            std.sys.Stdio.eprintln("Usage: odst-server /absolute/path/to/project")
+            return 1
+        }
+        let directory = std.sys.Fs.stat(cwd) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Cannot access the project directory at $cwd ($kind)")
+                return 1
+            },
+        }
+        if directory.kind != .Dir {
+            std.sys.Stdio.eprintln("Expected a project directory at $cwd")
+            return 1
+        }
+        let port = std.num.parse_u16(std.sys.Env.var("ODST_PORT") ?? "7319") ?? 0
+        if port == 0 {
+            std.sys.Stdio.eprintln("ODST_PORT must be between 1 and 65535.")
+            return 1
+        }
+        let listener = http.listen(port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+
+        let parent = std.num.parse_u64(std.sys.Env.var("ODST_PARENT_PID") ?? "") ?? 0
+        let options = http.ServeOptions { tick_ms: .Some(20), drain_ms: 250 }
+        try {
+            provide { odst.Engine.Live(cwd), Api(token) } {
+                std.sys.Stdio.write_out("ODST listening on http://127.0.0.1:$port\n")?
+                http.serve_on_signals(listener, signals, options, { _ms =>
+                    if parent != 0 && (try std.sys.Process.kill(parent, 0)).is_err() { return .Stop }
+                    odst.Engine.poll()
+                    .Continue
+                })?
+            }
+        } catch {
+            std.os.Errno { .. } => {
+                std.sys.Stdio.eprintln("Cannot generate a thread ID.")
+                return 1
+            },
+            std.sys.IoError { path: "opencode", kind } => {
+                std.sys.Stdio.eprintln("Cannot start opencode in $cwd ($kind). Check PATH and project permissions.")
+                return 1
+            },
+            _ => ?,
+        }
+        0
+    }
+}

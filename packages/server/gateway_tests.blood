@@ -1,0 +1,94 @@
+namespace server
+
+priv layer TestEngine: odst.Engine {
+    fn start(prompt: str, output_prompt: Option<str>) -> odst.Turn fails { odst.ThreadError, odst.EngineError } {
+        if prompt == "wait" { fail .Starting }
+        if prompt == "offline" { fail .Offline { reason: "agent exited" } }
+        if prompt == "busy" { fail .Busy }
+        if prompt.is_empty() { fail .EmptyPrompt }
+        assert prompt == "hi" && output_prompt == .Some("brief")
+        odst.Turn { id: "abc12345def67890-1", cursor: 1 }
+    }
+
+    fn events_after(after: u64) -> Vec<odst.Event> fails { odst.ThreadError } {
+        if after > 1 { fail .UnknownCursor }
+        if after == 1 { return [] }
+        [odst.Event { number: 1, change: .TurnStarted { turn: "abc12345def67890-1", prompt: "hi" } }]
+    }
+
+    fn permissions() -> Vec<odst.Event> { [] }
+
+    fn status() -> odst.EngineStatus { .Running { turn: odst.Turn { id: "abc12345def67890-1", cursor: 1 } } }
+
+    fn cancel(turn: str) -> u64 fails { odst.ThreadError } {
+        if turn != "abc12345def67890-1" { fail .StaleTurn }
+        4
+    }
+
+    fn answer(request: str, option: str) -> u64 fails { odst.ThreadError } {
+        if request != "abc12345def67890-2" { fail .StaleRequest }
+        if option != "once" { fail .InvalidChoice }
+        3
+    }
+
+    fn poll() {}
+}
+
+test "status and cancellation are authenticated and scoped to a turn" {
+    provide { TestEngine, Api("test") } {
+        assert http.call_req(http.TestReq.get("/status")).header("WWW-Authenticate") == .Some("Bearer")
+        let status = http.call_req(http.TestReq.get("/status").bearer("test"))
+        assert status.body_text()? == r#"{"Running":{"turn":{"id":"abc12345def67890-1","cursor":1}}}"#
+        assert status.header("Cache-Control") == .Some("no-store")
+        assert http.call_req(http.TestReq.post("/turns/abc12345def67890-1/cancel")).status == 401
+        let accepted = http.call_req(http.TestReq.post("/turns/abc12345def67890-1/cancel").bearer("test"))
+        assert accepted.status == 202 && accepted.body_text()? == "4"
+        assert http.call_req(http.TestReq.post("/turns/abc12345def67890-2/cancel").bearer("test")).status == 409
+        assert http.call_req(http.TestReq.post("/turns/wrong/cancel").bearer("test")).status == 400
+        assert http.call_req(http.TestReq.post("/permissions/0").bearer("test")).status == 400
+    }
+}
+
+test "HTTP clients authenticate, submit a turn and replay events" {
+    provide { TestEngine, Api("test") } {
+        assert http.call_req(http.TestReq.get("/events/0")).status == 401
+        assert http.call_req(http.TestReq.get("/permissions").bearer("wrong")).status == 401
+        let start = http.TestReq.post("/turns").bearer("test").body_json(r#"{"prompt":"hi","outputPrompt":"brief"}"#)
+        let accepted = http.call_req(start)
+        assert accepted.status == 202 && accepted.body_text()? == r#"{"id":"abc12345def67890-1","cursor":1}"#
+        let replay = http.call_req(http.TestReq.get("/events/0").bearer("test"))
+        assert replay.body_text()? == r#"[{"number":1,"change":{"TurnStarted":{"turn":"abc12345def67890-1","prompt":"hi"}}}]"#
+        assert http.call_req(http.TestReq.get("/events/1").bearer("test")).body_text()? == "[]"
+        assert http.call_req(http.TestReq.get("/events/2").bearer("test")).status == 400
+    }
+}
+
+test "only an engine that is starting invites a retry" {
+    provide { TestEngine, Api("test") } {
+        let wait = http.call_req(http.TestReq.post("/turns").bearer("test").body_json(r#"{"prompt":"wait"}"#))
+        assert wait.status == 503 && wait.header("Retry-After") == .Some("1")
+        let down = http.call_req(http.TestReq.post("/turns").bearer("test").body_json(r#"{"prompt":"offline"}"#))
+        assert down.status == 503 && !down.has_header("Retry-After")
+        assert http.call_req(http.TestReq.post("/turns").bearer("test").body_json(r#"{"prompt":"busy"}"#)).status == 409
+        assert http.call_req(http.TestReq.post("/turns").bearer("test").body_json(r#"{"prompt":""}"#)).status == 400
+    }
+}
+
+test "HTTP clients can list and answer requests" {
+    provide { TestEngine, Api("test") } {
+        assert http.call_req(http.TestReq.get("/permissions").bearer("test")).body_text()? == "[]"
+        let answer = http.TestReq.post("/permissions/abc12345def67890-2").bearer("test").body_json(r#"{"option":"once"}"#)
+        let accepted = http.call_req(answer)
+        assert accepted.status == 202 && accepted.body_text()? == "3"
+        let stale = http.TestReq.post("/permissions/abc12345def67890-1").bearer("test").body_json(r#"{"option":"once"}"#)
+        assert http.call_req(stale).status == 409
+    }
+}
+
+test "an event number alone cannot approve or cancel over HTTP" {
+    provide { TestEngine, Api("test") } {
+        let answer = http.TestReq.post("/permissions/2").bearer("test").body_json(r#"{"option":"once"}"#)
+        assert http.call_req(answer).status == 400
+        assert http.call_req(http.TestReq.post("/turns/1/cancel").bearer("test")).status == 400
+    }
+}

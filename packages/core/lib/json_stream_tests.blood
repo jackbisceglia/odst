@@ -1,0 +1,25 @@
+namespace odst
+
+test "a pipe read can split UTF-8 and include the next message" {
+    let stream = new_json_stream()
+    assert read_frames(mut stream, b"{\"text\":\"\xe2").messages.is_empty()
+    let batch = read_frames(mut stream, b"\x82\xac\"}\n{\"id\":2}\n")
+    assert batch.end is .Open
+    assert batch.messages.len() == 2
+    assert batch.messages[0] == r#"{"text":"€"}"#
+    assert batch.messages[1] == r#"{"id":2}"#
+}
+
+test "a bad frame preserves all earlier messages in the same batch" {
+    let stream = new_json_stream()
+    let batch = read_frames(mut stream, b"{}\n{\"id\":2}\n{]")
+    assert batch.end is .Disconnected { .. }
+    assert batch.messages.len() == 2 && batch.messages[1] == r#"{"id":2}"#
+}
+
+test "the frame limit is distinct from invalid JSON" {
+    let stream = new_json_stream()
+    stream.framer = std.json.Framer.with_options(std.json.FramerOptions { max_value_bytes: .Some(5) })
+    let batch = read_frames(mut stream, b"{}\n{\"id\":2}\n")
+    assert batch.end is .TooLarge && batch.messages.len() == 1
+}

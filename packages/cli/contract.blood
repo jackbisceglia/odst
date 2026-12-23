@@ -1,0 +1,42 @@
+namespace odst_cli
+
+@derive(cli.Command)
+@cli.Command(name: "odst", about: "Start a local gateway or work with an ODST thread.")
+priv enum Command {
+    @cli.Command(help: "Start a gateway in this directory and watch until Ctrl-C")
+    Start,
+    @cli.Command(help: "Submit a prompt and return immediately")
+    Ask {
+        @cli.Command(positional: true) prompt: str,
+        @cli.Command(help: "Standing output instruction for a new thread") result: Option<str>,
+    },
+    @cli.Command(help: "Send a prompt and follow the turn")
+    Send {
+        @cli.Command(positional: true) prompt: str,
+        @cli.Command(help: "Standing output instruction for a new thread") result: Option<str>,
+    },
+    @cli.Command(help: "Replay the thread and follow new events")
+    Watch { @cli.Command(help: "Start after this event number") after: Option<u64> },
+    @cli.Command(help: "Show the agent state and active turn ID")
+    Status,
+    @cli.Command(help: "Cancel the active turn or a specific turn ID")
+    Cancel { @cli.Command(positional: true) turn: Option<str> },
+    @cli.Command(help: "List open permission requests")
+    Pending,
+    @cli.Command(help: "Answer a permission request and follow its turn")
+    Answer {
+        @cli.Command(positional: true) request: str,
+        @cli.Command(positional: true) option: str,
+    },
+}
+
+@derive(std.Json)
+priv struct StartTurn {
+    prompt: str,
+    outputPrompt: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Answer {
+    option: str,
+}

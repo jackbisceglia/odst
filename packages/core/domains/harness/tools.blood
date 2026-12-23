@@ -1,0 +1,58 @@
+namespace odst
+
+priv fn tool_summary(text: str, limit: u64) -> str {
+    if text.len <= limit { return text.clone() }
+    "${text[0..text.floor_char_boundary(limit)]}…"
+}
+
+priv fn tool_path(cwd: str, path: str) -> str {
+    path.strip_prefix("$cwd/") ?? path.clone()
+}
+
+priv fn tool_detail(cwd: str, p: Permission, call: ToolCall) -> str {
+    if !p.command.is_empty() { return p.command.clone() }
+    for arg in p.arguments {
+        if p.action == "search" && arg.name == "pattern" { return arg.value.clone() }
+        if (p.action == "read" || p.action == "edit") && (arg.name == "path" || arg.name == "filePath") {
+            return tool_path(cwd, arg.value)
+        }
+    }
+    if !p.description.is_empty() { return p.description.clone() }
+    if !p.paths.is_empty() && p.paths[0] != cwd { return tool_path(cwd, p.paths[0]) }
+    if !p.edits.is_empty() { return tool_path(cwd, p.edits[0].path) }
+    if p.title != call.name { return p.title.clone() }
+    ""
+}
+
+priv fn remember_tool(mut session: Session, tool: std.json.Cursor) fails { std.json.Bad, ThreadError } {
+    let .Some(id) = tool.opt_str("toolCallId")? else { return }
+    if id.is_empty() || id.len > 512 { return }
+    let previous = session.tools.lookup(id)
+    let call = previous.clone() ?? ToolCall { id: id.clone(), name: "", detail: "", status: .Running }
+    if call.status == .Completed || call.status == .Failed { return }
+    call.status = match tool.str_or("status", "")? {
+        "pending" => .Pending,
+        "in_progress" => .Running,
+        "completed" => .Completed,
+        "failed" => .Failed,
+        _ => call.status,
+    }
+    let p = preview(session, tool)?
+    if call.name.is_empty() {
+        let name = tool.str_or("name", "")?
+        if !name.is_empty() { call.name = tool_summary(name, 64) }
+        else if p.action != "other" { call.name = tool_summary(p.action, 64) }
+        else if !p.title.is_empty() { call.name = tool_summary(p.title, 64) }
+        else if !p.command.is_empty() { call.name = "shell" }
+    }
+    call.detail = tool_summary(tool_detail(session.cwd, p, call), 512)
+    if call.status == .Completed || call.status == .Failed {
+        let _ = session.previews.remove(id)
+    } else {
+        session.previews.insert(id.clone(), move p)
+    }
+    if call.name.is_empty() { return }
+    if previous is .Some(old) && old == call { return }
+    session.tools.insert(move id, call.clone())
+    session.thread.tool(move call)?
+}

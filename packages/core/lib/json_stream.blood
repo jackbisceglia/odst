@@ -1,0 +1,116 @@
+namespace odst
+
+priv const PIPE_OPS_PER_POLL: u64 = 64
+priv const EXIT_DRAIN_OPS: u64 = 1024
+priv const FRAME_MIB: u64 = 16
+
+priv struct JsonStream {
+    framer: std.json.Framer,
+    out: std.bytes.Bytes,
+    sent: u64 = 0,
+}
+
+priv struct JsonBatch {
+    messages: Vec<str> = [],
+    end: StreamEnd = .Open,
+}
+
+priv enum StreamEnd {
+    Open,
+    Disconnected { reason: str },
+    TooLarge,
+}
+
+priv fn new_json_stream() -> JsonStream {
+    let options = std.json.FramerOptions { max_value_bytes: .Some(FRAME_MIB * 1024 * 1024) }
+    JsonStream { framer: std.json.Framer.with_options(options), out: std.bytes.Bytes.new() }
+}
+
+priv fn queue_json(mut stream: JsonStream, line: str) {
+    stream.out.push_str(line)
+    stream.out.push_byte('\n')
+}
+
+priv fn flush_json(mut stream: JsonStream, mut child: std.sys.IoChild) fails { std.sys.IoError } {
+    for _ in 0..PIPE_OPS_PER_POLL {
+        if stream.sent == stream.out.len() { break }
+        let tail = stream.out.view_range(stream.sent, stream.out.len())
+        stream.sent += child.write_some(tail) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => break,
+            _ => ?,
+        }
+        if stream.sent == stream.out.len() {
+            stream.out.clear()
+            stream.sent = 0
+            break
+        }
+    }
+}
+
+priv fn poll_json(mut stream: JsonStream, mut child: std.sys.IoChild) -> JsonBatch fails { std.sys.IoError } {
+    // A descendant can keep stdout open after the agent exits.
+    let exited = child.try_wait()?.is_some()
+    let input = std.bytes.Bytes.new()
+    let closed = exited
+    let read_error: Option<str> = .None
+    let reads = if exited { EXIT_DRAIN_OPS } else { PIPE_OPS_PER_POLL }
+    for _ in 0..reads {
+        let count = child.read_stdout_within(mut input, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => break,
+            std.sys.IoError { kind, .. } => {
+                read_error = .Some("Agent read failed ($kind)")
+                break
+            },
+        }
+        if count == 0 {
+            closed = true
+            break
+        }
+    }
+    let batch = read_frames(mut stream, input.view_of())
+    if !(batch.end is .Open) { return batch }
+    if read_error is .Some(reason) {
+        batch.end = .Disconnected { reason }
+    } else if closed {
+        let reason = if stream.framer.finish() is .Invalid { .. } {
+            "Incomplete JSON frame at agent exit"
+        } else { "Agent disconnected" }
+        batch.end = .Disconnected { reason }
+    } else {
+        flush_json(mut stream, mut child) catch {
+            std.sys.IoError { kind: .BrokenPipe, .. } => batch.end = .Disconnected { reason: "Agent closed its input" },
+            std.sys.IoError { kind, .. } => batch.end = .Disconnected { reason: "Agent write failed ($kind)" },
+        }
+    }
+    batch
+}
+
+priv fn read_frames(mut stream: JsonStream, bytes: [u8]) -> JsonBatch {
+    let batch = JsonBatch {}
+    let offset = 0u64
+    while offset < bytes.len {
+        let chunk = bytes[offset..bytes.len]
+        match stream.framer.feed(chunk) {
+            .Value { span, consumed } => {
+                let raw = stream.framer.value(chunk, span)
+                let message = std.bytes.to_str(raw) catch {
+                    std.Malformed { .. } => {
+                        batch.end = .Disconnected { reason: "Invalid UTF-8 in agent output" }
+                        return batch
+                    },
+                }
+                batch.messages.push(move message)
+                offset += consumed
+            },
+            .NeedMore | .Eof => break,
+            .Invalid { reason, .. } => {
+                batch.end = match reason {
+                    .ValueTooLarge => .TooLarge,
+                    _ => .Disconnected { reason: "Invalid JSON frame" },
+                }
+                break
+            },
+        }
+    }
+    batch
+}

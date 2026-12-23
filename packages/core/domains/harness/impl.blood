@@ -1,0 +1,139 @@
+namespace odst
+
+priv const START_TIMEOUT_NS: u64 = 15_000_000_000
+priv const CANCEL_TIMEOUT_NS: u64 = 3_000_000_000
+
+priv struct Runtime {
+    session: Session,
+    child: Option<std.sys.IoChild>,
+    deadline: u64,
+}
+
+priv fn open_runtime(cwd: str) -> std.sync.Mutex<Runtime>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let thread = Thread.new()?
+    let child = launch_opencode(cwd)?
+    std.sync.Mutex.new(Runtime {
+        session: new_session(cwd, move thread), child: .Some(move child),
+        deadline: std.sys.Clock.now() + START_TIMEOUT_NS,
+    })
+}
+
+priv fn close_runtime(move runtime: std.sync.Mutex<Runtime>) needs { std.sys.Process } {
+    let Runtime { child, .. } = std.sync.Mutex.into_inner(move runtime)
+    if move child is .Some(agent) { std.sys.IoChild.abort(move agent) }
+}
+
+priv fn restart_agent(mut session: Session, reason: str) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Env } {
+    let child = launch_opencode(session.cwd) catch {
+        err => {
+            disconnect(mut session, "$reason. Cannot restart OpenCode ($err)")
+            return .None
+        },
+    }
+    disconnect(mut session, "$reason. Starting a fresh OpenCode session.")
+    let fresh = new_session(session.cwd, move session.thread)
+    if fresh.thread.cursor() > 0 {
+        record(mut fresh.thread, .AgentRestarted { reason: reason.clone() })
+    }
+    session = move fresh
+    .Some(move child)
+}
+
+priv fn poll_runtime(mut runtime: Runtime) needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let .Some(child) = move runtime.child else {
+        runtime.child = .None
+        return
+    }
+    let end = poll_session(mut runtime.session, mut child)
+    let now = std.sys.Clock.now()
+    let restart: Option<str> = .None
+    match end {
+        .Open => {},
+        .Disconnected { reason } => disconnect(mut runtime.session, reason),
+        .TooLarge => {
+            let reason = "Agent message exceeded $FRAME_MIB MiB"
+            if runtime.session.status is .Starting { disconnect(mut runtime.session, reason) }
+            else { restart = .Some(reason) }
+        },
+    }
+    if now >= runtime.deadline {
+        match runtime.session.status {
+            .Starting => disconnect(mut runtime.session, "OpenCode startup timed out"),
+            .Cancelling { .. } => restart = .Some("OpenCode did not acknowledge cancellation"),
+            _ => {},
+        }
+    }
+    runtime.child = if restart is .Some(reason) {
+        std.sys.IoChild.abort(move child)
+        runtime.deadline = now + START_TIMEOUT_NS
+        restart_agent(mut runtime.session, reason)
+    } else if runtime.session.status is .Offline { .. } {
+        std.sys.IoChild.abort(move child)
+        .None
+    } else {
+        .Some(move child)
+    }
+}
+
+pub layer Engine.Live(cwd: str): Engine
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let runtime: std.sync.Mutex<Runtime> = open_runtime(cwd)?
+    defer close_runtime(move runtime)
+
+    fn start(prompt: str, output_prompt: Option<str>) -> Turn fails { ThreadError, EngineError } {
+        runtime.with_try { mut r => start_turn(mut r.session, prompt, output_prompt)? }
+    }
+
+    fn answer(request: str, option: str) -> u64 fails { ThreadError, EngineError } {
+        runtime.with_try { mut r => answer_permission(mut r.session, request, option)? }
+    }
+
+    fn cancel(turn: str) -> u64 fails { ThreadError, EngineError } {
+        runtime.with_try { mut r =>
+            let cursor = cancel_turn(mut r.session, turn)?
+            r.deadline = std.sys.Clock.now() + CANCEL_TIMEOUT_NS
+            cursor
+        }
+    }
+
+    fn status() -> EngineStatus {
+        runtime.with { mut r => r.session.status.clone() }
+    }
+
+    fn events_after(after: u64) -> Vec<Event> fails { ThreadError } {
+        runtime.with_try { mut r => r.session.thread.events_after(after)? }
+    }
+
+    fn permissions() -> Vec<Event> {
+        runtime.with { mut r => r.session.thread.permissions() }
+    }
+
+    fn poll() {
+        runtime.with { mut r => poll_runtime(mut r) }
+    }
+}
+
+priv fn ready(session: Session) fails { EngineError } {
+    match session.status {
+        .Starting => fail .Starting,
+        .Offline { reason } => fail .Offline { reason: reason.clone() },
+        _ => {},
+    }
+}
+
+priv fn start_turn(mut session: Session, prompt: str, output_prompt: Option<str>) -> Turn fails { ThreadError, EngineError } {
+    ready(session)?
+    let (turn, message) = session.thread.start(prompt, output_prompt.clone())?
+    send_prompt(mut session, turn, message)
+    turn
+}
+
+priv fn answer_permission(mut session: Session, request: str, option: str) -> u64 fails { ThreadError, EngineError } {
+    ready(session)?
+    let .Some(id) = session.request_ids.lookup(request) else { fail .StaleRequest }
+    session.thread.answer(request, option)?
+    let _ = session.request_ids.remove(request)
+    send_answer(mut session, id, option)
+    session.thread.cursor()
+}

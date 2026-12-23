@@ -1,0 +1,135 @@
+namespace odst
+
+priv const PREVIEW_BYTES: u64 = 4096
+priv const PREVIEW_FILES: u64 = 8
+priv const PREVIEW_ARGUMENTS: u64 = 12
+
+priv fn preview(session: Session, tool: std.json.Cursor) -> Permission fails { std.json.Bad } {
+    let id = tool.str_or("toolCallId", "")?
+    let previous: Option<Permission> = if id.is_empty() { .None } else { session.previews.lookup(id) }
+    let p = previous ?? Permission {
+        action: "other", title: "", options: [],
+    }
+    p.action = tool.str_or("kind", p.action)?
+    if tool.opt_str("title")? is .Some(title) { p.title = bounded(title, mut p.truncated) }
+    if tool.opt_field("rawInput")? is .Some(input) { preview_inputs(mut p, input, session.cwd)? }
+    if tool.opt_field("locations")? is .Some(locations) {
+        p.paths.clear()
+        while locations.next_elem()? is .Some(location) {
+            if p.paths.len() == PREVIEW_FILES { p.truncated = true; break }
+            p.paths.push(bounded(location.field("path")?.as_str()?, mut p.truncated))
+        }
+    }
+    if tool.opt_field("content")? is .Some(content) {
+        p.edits.clear()
+        while content.next_elem()? is .Some(item) {
+            if item.str_or("type", "")? != "diff" { continue }
+            if p.edits.len() == PREVIEW_FILES { p.truncated = true; break }
+            p.edits.push(edit_preview(item, mut p.truncated)?)
+        }
+    }
+    p
+}
+
+priv fn visible_input(name: str, kind: std.json.Kind) -> bool {
+    match name {
+        "command" | "code" | "agent" | "description" | "prompt" | "cwd" | "workdir" |
+        "path" | "filePath" | "pattern" | "table" | "include" | "glob" => kind == .Str,
+        "id" => kind == .Str || kind == .Number,
+        "timeout" | "limit" | "offset" => kind == .Number,
+        "background" => kind == .Bool,
+        _ => false,
+    }
+}
+
+priv fn omit_input(mut p: Permission, move name: str) {
+    if p.omitted.len() < PREVIEW_ARGUMENTS { p.omitted.push(move name) }
+    else { p.truncated = true }
+}
+
+priv fn preview_inputs(mut p: Permission, input: std.json.Cursor, cwd: str) fails { std.json.Bad } {
+    p.command = ""
+    p.code = ""
+    p.agent = ""
+    p.description = ""
+    p.prompt = ""
+    p.cwd = ""
+    p.arguments.clear()
+    p.omitted.clear()
+    if input.kind()? != .Object {
+        p.omitted.push("rawInput")
+        return
+    }
+    let fields = input
+    let workdir = ""
+    while fields.next_field()? is .Some(field) {
+        if field.key_raw.len > 128 { p.truncated = true; continue }
+        let name = field.key_str()?
+        let kind = field.value.kind()?
+        if !visible_input(name, kind) {
+            omit_input(mut p, move name)
+            continue
+        }
+        let text = if kind == .Str { field.value.as_str()? } else { std.bytes.to_str(field.value.raw()?) ?? "" }
+        let value = bounded(text, mut p.truncated)
+        match name {
+            "command" => p.command = move value,
+            "code" => p.code = move value,
+            "agent" => p.agent = move value,
+            "description" => p.description = move value,
+            "prompt" => p.prompt = move value,
+            "cwd" => p.cwd = move value,
+            "workdir" => workdir = move value,
+            _ if p.arguments.len() < PREVIEW_ARGUMENTS => p.arguments.push(ArgumentPreview { name, value }),
+            _ => p.truncated = true,
+        }
+    }
+    if p.cwd.is_empty() { p.cwd = workdir }
+    else if !workdir.is_empty() && workdir != p.cwd { omit_input(mut p, "workdir") }
+    if !p.command.is_empty() && p.cwd.is_empty() { p.cwd = bounded(cwd, mut p.truncated) }
+}
+
+priv fn bounded(text: view str, mut truncated: bool) -> str {
+    if text.len <= PREVIEW_BYTES { return text.to_owned() }
+    truncated = true
+    let prefix: view str = text[0..text.floor_char_boundary(PREVIEW_BYTES)]
+    prefix.to_owned()
+}
+
+priv fn edit_preview(diff: std.json.Cursor, mut truncated: bool) -> EditPreview fails { std.json.Bad } {
+    let path = bounded(diff.field("path")?.as_str()?, mut truncated)
+    let old = diff.str_or("oldText", "")?
+    let new = diff.field("newText")?.as_str()?
+    let bytes: [u8] = old
+    let common = std.bytes.common_prefix_len(bytes, new)
+    let prefix = bytes[0..common]
+    let line = std.bytes.count_byte(prefix, '\n') + 1
+    let start = if std.bytes.rfind_byte(prefix, '\n') is .Some(last) { last + 1 } else { 0u64 }
+    if common - start > 128 {
+        start = old.floor_char_boundary(common - 128)
+        truncated = true
+    }
+    let tail = unchanged_tail(old, new, start)
+    let beforeClipped = false
+    let afterClipped = false
+    let before = bounded(old[start..old.len - tail], mut beforeClipped)
+    let after = bounded(new[start..new.len - tail], mut afterClipped)
+    if beforeClipped || afterClipped { truncated = true }
+    EditPreview { path, line, before, after, beforeClipped, afterClipped }
+}
+
+priv fn unchanged_tail(old: str, new: str, start: u64) -> u64 {
+    let matched = 0u64
+    let whole_lines = 0u64
+    while matched < old.len - start && matched < new.len - start {
+        let byte = old.byte(old.len - matched - 1)
+        if byte != new.byte(new.len - matched - 1) { break }
+        if byte == '\n' { whole_lines = matched }
+        matched += 1
+    }
+    let old_start = old.len - matched
+    let new_start = new.len - matched
+    if (old_start == start || old.byte(old_start - 1) == '\n') &&
+       (new_start == start || new.byte(new_start - 1) == '\n') { return matched }
+    whole_lines
+}

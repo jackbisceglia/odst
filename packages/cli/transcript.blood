@@ -1,0 +1,110 @@
+namespace odst_cli
+
+@derive(Copy, Eq)
+priv enum Block {
+    Idle,
+    Ready,
+    Text,
+    Tools,
+    Permission,
+}
+
+priv struct Transcript {
+    term: Terminal,
+    mode: Follow,
+    block: Block = .Idle,
+    tools: Vec<odst.ToolCall> = [],
+    markdown: Markdown = Markdown {},
+    newline: bool = true,
+    progress: bool = false,
+}
+
+priv fn begin(mut ui: Transcript) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ui.term.display == .Pipe { return }
+    let header = match ui.mode {
+        .Watch => paint(ui.term, "2", "Watching ODST  ·  Ctrl-C to detach"),
+        .Turn { id } => {
+            ui.block = .Ready
+            "${paint(ui.term, "1;36", "OpenCode")}${paint(ui.term, "2", "  ·  turn ${label(id)}")}"
+        },
+        .Answer => { ui.block = .Ready; paint(ui.term, "1;36", "OpenCode") },
+        .Cancel => paint(ui.term, "2", "Cancelling…"),
+    }
+    std.sys.Stdio.write_out("$header\n")?
+}
+
+priv fn progress(mut ui: Transcript) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ui.term.display != .Color || ui.progress || ui.term.width < 11 { return }
+    if ui.block != .Ready && ui.block != .Tools { return }
+    let line = if ui.tools.is_empty() { paint(ui.term, "2", "  … working") }
+        else { tool_row(ui.term, ui.tools[ui.tools.len() - 1]) }
+    std.sys.Stdio.write_out(line)?
+    ui.progress = true
+}
+
+priv fn clear_progress(mut ui: Transcript) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !ui.progress { return }
+    std.sys.Stdio.write_out("\r\x1b[2K")?
+    ui.progress = false
+}
+
+priv fn close_text(mut ui: Transcript) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ui.block != .Text { return }
+    let rest = markdown(mut ui.markdown, "", true)
+    let end = if ui.newline { "" } else { "\n" }
+    std.sys.Stdio.write_out("$rest$end")?
+    ui.block = .Idle
+}
+
+priv fn reply(mut ui: Transcript, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let clean = readable(text)
+    if clean.is_empty() { return }
+    if ui.block == .Tools || ui.block == .Permission { std.sys.Stdio.write_out("\n")? }
+    let output = if ui.term.display == .Color { markdown(mut ui.markdown, clean) } else { clean.clone() }
+    std.sys.Stdio.write_out(output)?
+    ui.newline = clean.ends_with("\n")
+    ui.block = .Text
+}
+
+priv fn show(mut ui: Transcript, event: odst.Event, active: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match event.change {
+        .Text { text } => { reply(mut ui, text)?; return },
+        .ToolCall { call } => { tool_update(mut ui, call)?; return },
+        .TurnFinished | .TurnCancelled | .TurnFailed { .. } => {
+            let tools = move ui.tools
+            ui.tools = []
+            for call in tools { tool_line(mut ui, call)? }
+            ui.markdown.fenced = false
+        },
+        _ => {},
+    }
+    close_text(mut ui)?
+    ui.block = .Idle
+    let output = match event.change {
+        .TurnStarted { turn: id, prompt } => {
+            ui.block = .Ready
+            let user = paint(ui.term, "1;35", "You")
+            let turn = paint(ui.term, "2", "  ·  turn ${label(id)}")
+            let agent = paint(ui.term, "1;36", "OpenCode")
+            "\n$user$turn\n${readable(prompt)}\n\n$agent\n"
+        },
+        .PermissionRequested { request, permission } => {
+            ui.block = .Permission
+            permission_text(request, permission, active)
+        },
+        .PermissionAnswered { request, option } => {
+            ui.block = .Ready
+            paint(ui.term, "2", "#${label(request)} answered ${label(option)}\n")
+        },
+        .PermissionWithdrawn { request } => paint(ui.term, "2", "#${label(request)} withdrawn\n"),
+        .TurnCancelRequested { turn } => "Cancelling turn ${label(turn)}.\n",
+        .TurnCancelled => "Turn cancelled.\n",
+        .TurnFailed { reason } => {
+            std.sys.Stdio.eprintln("Turn failed. ${readable(reason)}")
+            return
+        },
+        .AgentRestarted { .. } => "\nOpenCode restarted with a fresh session.\n",
+        _ => return,
+    }
+    std.sys.Stdio.write_out(output)?
+}

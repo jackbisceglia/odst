@@ -1,0 +1,30 @@
+namespace server
+
+/// Starting a turn returns its ID and cursor. Other writes return the new cursor.
+priv fn api_routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
+    routes.add(.Get, "/status", STATUS)?
+    routes.add(.Post, "/turns", START)?
+    routes.add(.Post, "/turns/{turn}/cancel", CANCEL)?
+    routes.add(.Get, "/events/{after}", EVENTS)?
+    routes.add(.Get, "/permissions", PENDING)?
+    routes.add(.Post, "/permissions/{request}", ANSWER)?
+}
+
+priv const START: u32 = 1
+priv const EVENTS: u32 = 2
+priv const PENDING: u32 = 3
+priv const ANSWER: u32 = 4
+priv const STATUS: u32 = 5
+priv const CANCEL: u32 = 6
+
+@derive(std.Json)
+priv struct StartTurn {
+    prompt: str,
+    /// Only the first turn can set the result.
+    outputPrompt: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Answer {
+    option: str,
+}

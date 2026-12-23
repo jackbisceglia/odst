@@ -1,0 +1,68 @@
+namespace odst_cli
+
+@derive(Eq)
+priv enum Follow {
+    Turn { id: str },
+    Answer,
+    Watch,
+    Cancel,
+}
+
+priv fn follow(gateway: Gateway, after: u64, move mode: Follow, term: Terminal = Terminal {}) -> u8
+    needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let ui = Transcript { mode, term }
+    begin(mut ui)?
+    defer { clear_progress(mut ui) ?? (); close_text(mut ui) ?? () }
+    let tail = Tail { cursor: after }
+    loop {
+        if poll_events(gateway, mut ui, mut tail)? is .Some(code) { return code }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn pending_ids(gateway: Gateway) -> Set<str> needs { Transport, std.sys.Clock } fails { Failure } {
+    let ids: Set<str> = Set.new()
+    for open in request<Vec<odst.Event>>(gateway, "/permissions", .None)? {
+        if open.change is .PermissionRequested { request: id, .. } { let _ = ids.insert(id.clone()) }
+    }
+    ids
+}
+
+@derive(Copy)
+priv struct Tail {
+    cursor: u64,
+    check_at: u64 = 0,
+}
+
+priv fn poll_events(gateway: Gateway, mut ui: Transcript, mut tail: Tail) -> Option<u8>
+    needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let disconnected: Option<str> = .None
+    if ui.mode == .Watch && std.sys.Clock.now() >= tail.check_at {
+        let state = request<odst.EngineStatus>(gateway, "/status", .None)?
+        if state is .Offline { reason } { disconnected = .Some(reason) }
+        tail.check_at = std.sys.Clock.now() + 1_000_000_000
+    }
+    let events = request<Vec<odst.Event>>(gateway, "/events/${tail.cursor}", .None)?
+    if !events.is_empty() { clear_progress(mut ui)? }
+    let pending: Option<Set<str>> = .None
+    for event in events {
+        tail.cursor = event.number
+        let active = true
+        if event.change is .PermissionRequested { request: id, .. } {
+            if pending.is_none() { pending = .Some(pending_ids(gateway)?) }
+            if pending is .Some(ids) { active = ids.contains(id) }
+        }
+        show(mut ui, event, active)?
+        if ui.mode == .Watch { continue }
+        match event.change {
+            .TurnFinished if ui.mode == .Cancel => fail Failure { message: "The turn finished before cancellation took effect." },
+            .TurnFinished => return .Some(0),
+            .TurnCancelled => return .Some(if ui.mode == .Cancel { 0 } else { 130 }),
+            .TurnFailed { .. } => return .Some(1),
+            _ => {},
+        }
+    }
+    if disconnected is .Some(reason) { fail offline(reason) }
+    progress(mut ui)?
+    .None
+}

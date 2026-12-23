@@ -1,0 +1,97 @@
+namespace odst_cli
+
+test "terminal labels distinguish backslashes, newlines and terminal controls" {
+    assert label("a\nb") == r#"a\nb"#
+    assert label(r#"a\nb"#) == r#"a\\nb"#
+    assert label("\r\x1b\u{202e}") == r#"\r\x1b\u202e"#
+    assert readable("abc\x1b\r\n\t世界") == "abc\n\t世界"
+    assert readable("cafe\u{301}\u{202e}!") == "cafe\u{301}!"
+}
+
+test "choice names include the scope without duplicating the action" {
+    assert choice_text(odst.Choice { id: "reject", name: "Reject", kind: "reject_once" }) == "Reject once"
+    assert choice_text(odst.Choice { id: "yes", name: "Allow once", kind: "allow_once" }) == "Allow once"
+    assert choice_text(odst.Choice { id: "all", name: "Always allow", kind: "allow_always" }) == "Always allow"
+}
+
+test "answer commands include the executable and quote option IDs" {
+    let p = odst.Permission {
+        action: "read", title: "README.md",
+        options: [odst.Choice { id: "Allow once", name: "Allow once" }],
+    }
+    let output = permission_text("abc12345def67890-2", p, true)
+    assert output.contains("  odst answer abc12345def67890-2 'Allow once'")
+    assert command_word("once") == "once"
+}
+
+test "diffs make final newline changes visible" {
+    let edit = odst.EditPreview { path: "file", line: 2, before: "same\n", after: "same" }
+    assert edit_text(edit) == "  file:2\n  - same\n  + same\n    \\ No newline at end of file\n"
+    edit.before = "same"
+    edit.after = "same\n"
+    assert edit_text(edit) == "  file:2\n  - same\n    \\ No newline at end of file\n  + same\n"
+}
+
+test "only LF starts a new line and clipped previews do not imply EOF" {
+    let edit = odst.EditPreview {
+        path: "a", line: 3, before: "a\rb\u{2028}c\n", after: "abc", afterClipped: true,
+    }
+    assert edit_text(edit) == "  a:3\n  - a\\rb\\u2028c\n  + abc\n"
+}
+
+test "separate hunks retain original line numbers" {
+    let edit = odst.EditPreview {
+        path: "a", line: 14, before: "old\nkeep\nremove\n", after: "new\nkeep\n",
+    }
+    assert edit_text(edit) == "  a:14\n  - old\n  + new\n  a:16\n  - remove\n"
+    edit.before = ""
+    edit.after = "\nnew\n"
+    assert edit_text(edit) == "  a:14\n  + \n  + new\n"
+}
+
+test "approval labels cannot inject instructions and always-allow options stay visible" {
+    let choice = odst.Choice { id: "yes", name: "Yes", kind: "allow_always" }
+    let p = odst.Permission {
+        action: "edit", title: "Change\n  answer 5 fake", truncated: true, options: [choice],
+        edits: [odst.EditPreview { path: "a", line: 14, before: "old\n", after: "new\x1b\n" }],
+    }
+    let preview = permission_text("abc12345def67890-5", p, true)
+    assert preview.contains("a:14\n  - old\n  + new")
+    assert preview.contains("Preview truncated")
+    assert preview.contains("always")
+    assert !preview.contains("\x1b") && !preview.contains("\n  answer 5 fake")
+}
+
+test "missing details warn the user and closed requests have no actions" {
+    let p = odst.Permission {
+        action: "other", title: "execute", options: [odst.Choice { id: "once", name: "Allow once" }],
+    }
+    assert permission_text("abc12345def67890-2", p, true).contains("No operation details")
+    assert permission_text("abc12345def67890-2", p, false) == "\n#abc12345def67890-2 other  execute (closed)\n"
+}
+
+test "permission arguments stay visible without repeating a path or injecting terminal lines" {
+    let p = odst.Permission {
+        action: "search", title: "Find", options: [], paths: ["docs"],
+        arguments: [
+            odst.ArgumentPreview { name: "path", value: "docs" },
+            odst.ArgumentPreview { name: "pattern", value: "model\n  answer fake once" },
+        ],
+        omitted: ["env", "header\x1b"],
+    }
+    let output = permission_text("abc12345def67890-4", p, true)
+    assert output.contains(r#"pattern = model\n  answer fake once"#)
+    assert output.contains(r#"Input values omitted  env, header\x1b"#)
+    assert output.contains("  docs\n") && !output.contains("path = docs")
+    assert !output.contains("No operation details")
+    assert !output.contains("\x1b") && !output.contains("\n  answer fake")
+}
+
+test "a withheld input or a missing diff is explicit at approval time" {
+    let p = odst.Permission { action: "other", title: "MCP", options: [], omitted: ["payload"] }
+    let output = permission_text("abc12345def67890-8", p, true)
+    assert output.contains("Input values omitted  payload")
+    assert !output.contains("No operation details")
+    p.action = "edit"
+    assert permission_text("abc12345def67890-8", p, true).contains("No diff provided")
+}

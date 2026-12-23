@@ -1,0 +1,22 @@
+namespace odst
+
+@derive(std.Json)
+pub struct Event {
+    pub number: u64,
+    pub change: Change,
+}
+
+@derive(std.Json)
+pub enum Change {
+    TurnStarted { turn: str, prompt: str },
+    Text { text: str },
+    ToolCall { call: ToolCall },
+    PermissionRequested { request: str, permission: Permission },
+    PermissionAnswered { request: str, option: str },
+    PermissionWithdrawn { request: str },
+    TurnCancelRequested { turn: str },
+    TurnCancelled,
+    TurnFinished,
+    TurnFailed { reason: str },
+    AgentRestarted { reason: str },
+}

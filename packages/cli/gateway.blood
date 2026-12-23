@@ -1,0 +1,99 @@
+namespace odst_cli
+
+priv struct Gateway {
+    origin: http.Url,
+    token: str,
+}
+
+priv struct Failure {
+    message: str,
+}
+
+priv fn gateway_origin(url: Option<str>, port: Option<str>) -> http.Url fails { Failure } {
+    let .Some(raw) = url else {
+        let value = port ?? "7319"
+        let n = std.num.parse_u16(value) ?? 0
+        if n == 0 || value.len > 5 || value.starts_with("+") {
+            fail Failure { message: "ODST_PORT must be between 1 and 65535." }
+        }
+        return http.Url { scheme: .Http, host: "127.0.0.1", port: n, target: "/" }
+    }
+    let invalid = Failure { message: "ODST_URL must be a gateway origin without a path, query or credentials." }
+    let parsed = http.parse_url(raw) catch { http.BadUrl { .. } => fail invalid }
+    if parsed.target != "/" || raw.contains("#") || raw.contains("\\") ||
+       parsed.host.contains("..") || raw.ends_with(":") || raw.ends_with(":/") {
+        fail invalid
+    }
+    if parsed.scheme is .Http && parsed.host != "localhost" && parsed.host != "127.0.0.1" && parsed.host != "[::1]" {
+        fail Failure { message: "Use a loopback HTTP URL or an HTTPS gateway for ODST_URL." }
+    }
+    parsed
+}
+
+priv fn load_gateway(start: bool) -> Gateway needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Failure } {
+    let url = std.sys.Env.var("ODST_URL")
+    if start && url.is_some() { fail Failure { message: "Unset ODST_URL to start a local gateway." } }
+    let origin = gateway_origin(url, std.sys.Env.var("ODST_PORT"))?
+    let token = if std.sys.Env.var_non_empty("ODST_TOKEN") is .Some(explicit) {
+        if start && explicit.len > LOCAL_TOKEN_LIMIT {
+            fail Failure { message: "ODST_TOKEN is too long for local discovery." }
+        }
+        explicit.clone()
+    } else if start {
+        let random = std.sys.Random.bytes(32) catch { _ => fail Failure { message: "Cannot generate a gateway token." } }
+        std.text.to_hex(random)
+    } else if url.is_none() {
+        session_token(origin.port)?
+    } else {
+        fail Failure { message: "Set ODST_TOKEN for the gateway at ODST_URL." }
+    }
+    Gateway { origin, token }
+}
+
+priv fn retry_delay(path: str, response: http.ClientResponse) -> Option<u64> {
+    if path != "/turns" || response.status != 503 { return .None }
+    let .Some(seconds) = response.retry_after_secs() else { return .None }
+    if seconds > 15 { return .None }
+    .Some(std.num.max(200u64, seconds * 1000))
+}
+
+priv fn request<T: std.Json>(gateway: Gateway, path: str, body: Option<str>) -> T
+    needs { Transport, std.sys.Clock } fails { Failure } {
+    let origin = http.origin(gateway.origin)
+    let url = "$origin$path"
+    let req = if body is .Some(json) {
+        http.ClientRequest.post(url).with_json_body(json)
+    } else { http.ClientRequest.get(url) }
+    let request = req.with_timeout(http.ClientTimeout { total_ms: 10_000 })
+        .with_max_response_bytes(http.MAX_REPLY_BODY)
+        .with_bearer(gateway.token) catch {
+            _ => fail Failure { message: "ODST_TOKEN must use visible ASCII characters without spaces." },
+        }
+    let deadline = std.sys.Clock.now() + 15_000_000_000
+    loop {
+        let response = Transport.execute(request) catch {
+            http.ClientError.Request { kind, .. } => {
+                let reason = match kind {
+                    .Connect { detail } => readable(detail),
+                    .Dns { .. } => "Host lookup failed",
+                    .Tls { kind, .. } => "TLS failed ($kind)",
+                    .Timeout { .. } => "Request timed out",
+                    _ => "Request failed",
+                }
+                fail Failure { message: "Cannot reach ODST at $origin. $reason" }
+            },
+            http.ClientError.Response { kind, .. } => fail Failure { message: "Invalid response from ODST ($kind)" },
+        }
+        if response.status == 200 || response.status == 202 {
+            return response.json<T>() catch {
+                _ => fail Failure { message: "Invalid JSON from ODST. Check that ODST_URL points to the gateway." },
+            }
+        }
+        if retry_delay(path, response) is .Some(ms) && std.sys.Clock.now() + ms * 1_000_000 <= deadline {
+            std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+            continue
+        }
+        let reason = readable(response.text() ?? "Invalid response body").trim()
+        fail Failure { message: "HTTP ${response.status} $reason" }
+    }
+}

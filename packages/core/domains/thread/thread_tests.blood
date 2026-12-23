@@ -1,0 +1,91 @@
+namespace odst
+
+test "a result is sent once, even if the first reply is a question" {
+    let t = Thread { id: "abc12345def67890" }
+    let (_, first) = t.start("Why did it fail?", .Some("Give one sentence."))?
+    assert first.contains("Give one sentence.")
+    assert first.ends_with("Why did it fail?")
+    t.text("Which build?")?
+    t.finish(.None)?
+    assert t.status == .Idle
+    assert (try t.start("Linux", .Some("Override"))) is .Err(.ResultAlreadySet)
+    let (_, next) = t.start("The Linux one.", .None)?
+    assert next == "The Linux one."
+    let history = t.events_after(0)?
+    let .TurnStarted { prompt, .. } = history[0].change else { assert false; return }
+    assert prompt == "Why did it fail?"
+}
+
+test "a rejected turn consumes neither the first instruction nor an event number" {
+    let t = Thread { id: "abc12345def67890" }
+    assert t.status == .Idle
+    assert (try t.start("   ", .Some("should be ignored"))) is .Err(.EmptyPrompt)
+    assert t.status == .Idle
+    let (turn, message) = t.start("hello", .None)?
+    assert turn.cursor == 1 && turn.id == "abc12345def67890-1"
+    assert message.contains("reply when finished")
+    assert (try t.start("again", .None)) is .Err(.Busy)
+    assert t.status == .Running
+    assert t.cursor() == 1
+    assert (try t.events_after(2)) is .Err(.UnknownCursor)
+}
+
+priv fn question() -> Permission {
+    Permission { action: "edit", title: "Edit file?", options: [Choice { id: "once", name: "Allow once" }] }
+}
+
+test "two clients can catch up but only one can answer a request" {
+    let t = Thread { id: "abc12345def67890" }
+    let _ = t.start("fix it", .None)?
+    let first = t.ask(question())?
+    let second = t.ask(question())?
+    let cursor = t.cursor()
+    assert (try t.answer(first, "always")) is .Err(.InvalidChoice)
+    assert t.permissions().len() == 2
+    t.answer(first, "once")?
+    assert (try t.answer(first, "once")) is .Err(.StaleRequest)
+    let outstanding = t.permissions()
+    assert outstanding.len() == 1 && outstanding[0].number == cursor
+    t.answer(second, "once")?
+    assert t.permissions().is_empty()
+    let updates = t.events_after(cursor)?
+    assert updates.len() == 2
+    assert updates[0].number == cursor + 1
+    assert updates[1].number == t.cursor()
+    assert t.events_after(t.cursor())?.is_empty()
+}
+
+test "a failed turn invalidates its outstanding requests" {
+    let t = Thread { id: "abc12345def67890" }
+    let _ = t.start("run tests", .None)?
+    let id = t.ask(question())?
+    assert t.status == .Running
+    t.finish(.Some("agent stopped"))?
+    assert t.status == .Idle
+    assert t.permissions().is_empty()
+    assert (try t.text("late")) is .Err(.NoTurn)
+    assert (try t.ask(question())) is .Err(.NoTurn)
+    assert (try t.finish(.None)) is .Err(.NoTurn)
+    let _ = t.start("retry", .None)?
+    assert (try t.answer(id, "once")) is .Err(.StaleRequest)
+}
+
+test "a turn ID and a request ID name actions in one thread only" {
+    provide { std.sys.Random.Fixed } {
+        let thread = Thread.new()?
+        let (turn, _) = thread.start("read", .None)?
+        let request = thread.ask(question())?
+        assert valid_action_id(turn.id) && valid_action_id(request) && turn.id != request
+        assert (try thread.answer(turn.id, "once")) is .Err(.StaleRequest)
+        assert (try thread.answer("2", "once")) is .Err(.StaleRequest)
+        assert thread.permissions().len() == 1
+        thread.answer(request, "once")?
+    }
+}
+
+test "action IDs reject event numbers, URL components and ambiguous suffixes" {
+    for id in ["2", "", "123-2", "abc12345def67890-0", "abc12345def67890-01", "abc12345def67890-+1",
+               "abc12345def67890-2/foo", "abc12345def67890-4?x", "abc12345def6789z-2", "abc12345def67890-18446744073709551616"] {
+        assert !valid_action_id(id)
+    }
+}

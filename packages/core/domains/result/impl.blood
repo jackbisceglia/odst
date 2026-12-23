@@ -1,0 +1,5 @@
+namespace odst
+
+pub fn Result.initial_prompt(result: Result, task: str) -> str {
+    "Whenever you finish a unit of work, follow this instruction.\n\n${result.instruction}\n\n$task"
+}

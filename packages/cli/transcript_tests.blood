@@ -1,0 +1,72 @@
+namespace odst_cli
+
+test "bold, links and inline code render across chunk boundaries" {
+    let md = Markdown {}
+    let output = markdown(mut md, "Use *")
+    output.push(markdown(mut md, "*Blood*"))
+    output.push(markdown(mut md, "* in `cli"))
+    output.push(markdown(mut md, "`. [Docs]("))
+    output.push(markdown(mut md, "docs)."))
+    assert output == "Use \x1b[1mBlood\x1b[0m in \x1b[36mcli\x1b[0m. \x1b[4mDocs\x1b[0m \x1b[2m(docs)\x1b[0m."
+}
+
+test "unmatched Markdown and fenced code stay literal" {
+    let md = Markdown {}
+    let output = markdown(mut md, "``")
+    output.push(markdown(mut md, "`\n**literal**\n`"))
+    output.push(markdown(mut md, "``\n`open\n**unfinished"))
+    output.push(markdown(mut md, "", true))
+    assert output == "```\n**literal**\n```\n`open\n**unfinished"
+    assert markdown(mut md, "`${"x".repeat(560)}").len == 561
+    assert md.pending.is_empty()
+}
+
+priv fn read_event(status: odst.ToolStatus) -> odst.Event {
+    let call = odst.ToolCall { id: "id", name: "read", detail: "README.md", status }
+    odst.Event { number: 2, change: .ToolCall { call } }
+}
+
+test "replay separates turns, tools and text without repeated updates or extra newlines" {
+    provide { std.sys.Stdio.Capture } {
+        let ui = Transcript { term: Terminal { display: .Plain }, mode: .Watch }
+        let events: Vec<odst.Event> = [
+            odst.Event { number: 1, change: .TurnStarted { turn: "abc12345def67890-1", prompt: "What is this?" } },
+            odst.Event { number: 2, change: .Text { text: "Checking." } },
+            read_event(.Pending), read_event(.Running), read_event(.Completed),
+            odst.Event { number: 6, change: .Text { text: "An agent." } },
+            odst.Event { number: 7, change: .Text { text: "\n" } },
+            odst.Event { number: 8, change: .TurnFinished },
+            odst.Event { number: 9, change: .TurnStarted { turn: "abc12345def67890-9", prompt: "Really?" } },
+        ]
+        for event in events { show(mut ui, event, false)? }
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output == "\nYou  ·  turn abc12345def67890-1\nWhat is this?\n\nOpenCode\nChecking.\n\n  ✓ read      README.md\n\nAn agent.\n\nYou  ·  turn abc12345def67890-9\nReally?\n\nOpenCode\n"
+    }
+}
+
+test "a running tool replaces the working line and a failure stays visible" {
+    provide { std.sys.Stdio.Capture } {
+        let ui = Transcript { term: Terminal { display: .Color }, mode: .Turn { id: "abc12345def67890-1" } }
+        begin(mut ui)?
+        progress(mut ui)?
+        progress(mut ui)?
+        clear_progress(mut ui)?
+        show(mut ui, read_event(.Running), false)?
+        progress(mut ui)?
+        let live = std.sys.Stdio.Capture.stdout_text()?
+        assert live.contains("working") && live.contains("\r\x1b[2K") && live.contains("README.md")
+        clear_progress(mut ui)?
+        show(mut ui, read_event(.Failed), false)?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\x1b[31m×")
+        assert ui.tools.is_empty() && !ui.progress
+    }
+}
+
+test "tool rows fit the terminal, escape controls and never cut a grapheme" {
+    let term = Terminal { display: .Plain, width: 31 }
+    let call = odst.ToolCall { id: "a", name: "shell", detail: "ls\n\x1b[0m ${"中".repeat(12)}", status: .Completed }
+    let row = tool_row(term, call)
+    assert std.text.str_width(row) <= term.width && row.ends_with("…")
+    assert row.contains(r#"ls\n\x1b[0m"#) && !row.contains("\x1b")
+    assert clip("acafe\u{301}中🌍xyz", 8) == "acafe\u{301}中…"
+}

@@ -1,0 +1,58 @@
+namespace odst
+
+priv const THREAD_ID_BYTES: u64 = 8
+
+pub fn Thread.new() -> Thread needs { std.sys.Random } fails { std.os.Errno } {
+    Thread { id: std.text.to_hex(std.sys.Random.bytes(THREAD_ID_BYTES)?) }
+}
+
+priv fn next_action_id(thread: Thread) -> str {
+    "${thread.id}-${thread.cursor() + 1}"
+}
+
+pub fn valid_action_id(id: str) -> bool {
+    let .Ok(parts) = try id.split_once("-") else { return false }
+    if parts.before.len != THREAD_ID_BYTES * 2 { return false }
+    for i in 0..parts.before.len {
+        if !std.text.is_ascii_hexdigit(parts.before.byte(i)) { return false }
+    }
+    let number = std.num.parse_u64(parts.after) ?? 0
+    number > 0 && parts.after == "$number"
+}
+
+pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<str>) -> (Turn, str) fails { ThreadError } {
+    if thread.status != .Idle { fail .Busy }
+    if prompt.trim().is_empty() { fail .EmptyPrompt }
+    let first = thread.history.is_empty()
+    if output_prompt is .Some(instruction) {
+        if !first { fail .ResultAlreadySet }
+        if instruction.trim().is_empty() { fail .EmptyResult }
+        thread.result = Result { instruction }
+    }
+    let new_context = first || thread.history[thread.cursor() - 1].change is .AgentRestarted { .. }
+    thread.status = .Running
+    let turn = Turn { id: next_action_id(thread), cursor: thread.cursor() + 1 }
+    record(mut thread, .TurnStarted { turn: turn.id.clone(), prompt: prompt.clone() })
+    let message = if new_context { thread.result.initial_prompt(prompt) } else { prompt.clone() }
+    (turn, message)
+}
+
+pub fn Thread.text(mut thread: Thread, move chunk: str) fails { ThreadError } {
+    if thread.status != .Running { fail .NoTurn }
+    record(mut thread, .Text { text: chunk })
+}
+
+pub fn Thread.finish(mut thread: Thread, move error: Option<str>) fails { ThreadError } {
+    let change: Change = match move error {
+        .Some(message) => .TurnFailed { reason: message },
+        .None => .TurnFinished,
+    }
+    end_turn(mut thread, move change)?
+}
+
+priv fn end_turn(mut thread: Thread, move change: Change) fails { ThreadError } {
+    if thread.status != .Running { fail .NoTurn }
+    thread.status = .Idle
+    thread.pending.clear()
+    record(mut thread, move change)
+}
