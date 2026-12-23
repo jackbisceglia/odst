@@ -19,7 +19,7 @@ ACTION_ID = r"[0-9a-f]{16}-[1-9][0-9]*"
 
 
 def choices(text):
-    return re.findall(rf"^  answer ({ACTION_ID}) once ", text, re.MULTILINE)
+    return re.findall(rf"^  odst answer ({ACTION_ID}) once ", text, re.MULTILINE)
 
 
 class GatewayCase(unittest.TestCase):
@@ -276,17 +276,19 @@ class GatewayTest(GatewayCase):
         self.assertIn("saved", output)
         self.assertIn("Incomplete JSON frame", output)
 
-    def test_mcp_and_subagent_details_in_live_and_pending_views(self):
+    def test_permission_targets_and_omissions_in_live_and_pending_views(self):
         output = self.project / "live"
         with output.open("w") as log, subprocess.Popen(
             [CLI, "send", "previews"], env=self.env, stdout=log, stderr=subprocess.PIPE, text=True
         ) as sender:
             try:
-                self.wait_for(lambda: len(choices(output.read_text())) == 2)
+                self.wait_for(lambda: len(choices(output.read_text())) == 6)
                 pending = self.cli("pending")
-                request, _ = self.pending_ids()
+                requests = self.pending_ids()
+                self.assertEqual(choices(pending), requests)
+                self.assertEqual(choices(output.read_text()), requests)
                 self.assertRegex(self.cli("status"), rf"Running turn {ACTION_ID}")
-                self.assertIn("409", self.cli("cancel", request, status=1))
+                self.assertIn("409", self.cli("cancel", requests[0], status=1))
                 self.assertIn("Turn cancelled", self.cli("cancel"))
                 _, error = sender.communicate(timeout=3)
             finally:
@@ -294,14 +296,18 @@ class GatewayTest(GatewayCase):
                     sender.kill()
             self.assertEqual(sender.returncode, 130, error)
         for text in (pending, output.read_text()):
-            for detail in ("tools.demo.describe()", "explore", "Find modules", "List src files"):
+            for detail in ("tools.demo.describe()", "explore", "Find modules", "List src files",
+                           "path = README.md", "pattern = Engine.Live", "background = true", "timeout = 5",
+                           "table = users", "id = 7", "Input values omitted  env", "Input values omitted  credentials"):
                 self.assertIn(detail, text)
+            self.assertNotIn("No operation details", text)
+            self.assertNotIn("secret", text)
         self.assertEqual(self.get("/permissions"), [])
         events = self.get("/events/0")
         self.assertNotIn("secret", json.dumps(events))
         self.assertEqual(events[-1]["change"], "TurnCancelled")
         self.assertEqual(self.get("/status"), "Idle")
-        self.assertIn("409", self.cli("answer", request, "once", status=1))
+        self.assertIn("409", self.cli("answer", requests[0], "once", status=1))
         self.assertEqual(self.cli("send", "echo"), "echo\n")
 
     def test_withdrawal_is_replayed_and_cannot_be_answered(self):

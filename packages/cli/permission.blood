@@ -39,6 +39,17 @@ priv fn choice_text(choice: odst.Choice) -> str {
     name
 }
 
+priv fn command_word(value: str) -> str {
+    if value.is_empty() { return "''" }
+    for i in 0..value.len {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' {
+            return std.os.shell_quote(label(value))
+        }
+    }
+    value.clone()
+}
+
 priv fn permission_text(request: str, p: odst.Permission, active: bool) -> str {
     let id = label(request)
     let out = "\n#$id ${label(p.action)}"
@@ -46,11 +57,18 @@ priv fn permission_text(request: str, p: odst.Permission, active: bool) -> str {
     let paths = [edit.path.clone() for edit in p.edits]
     if p.title != p.command && !paths.contains(p.title) { out.push("  ${label(p.title)}") }
     out.push("\n")
-    if !p.command.is_empty() { out.push("  In ${label(p.cwd)}\n  $ ${label(p.command)}\n") }
+    if !p.cwd.is_empty() { out.push("  In ${label(p.cwd)}\n") }
+    if !p.command.is_empty() { out.push("  $ ${label(p.command)}\n") }
     if !p.agent.is_empty() { out.push("  Agent  ${label(p.agent)}\n") }
     if !p.description.is_empty() { out.push("  Description  ${label(p.description)}\n") }
     if !p.prompt.is_empty() { out.push("  Prompt  ${label(p.prompt)}\n") }
     if !p.code.is_empty() { out.push("  Code  ${label(p.code)}\n") }
+    for arg in p.arguments {
+        if (arg.name == "path" || arg.name == "filePath") &&
+           (arg.value == p.title || p.paths.contains(arg.value) || paths.contains(arg.value)) { continue }
+        let value = if arg.value.is_empty() { "\"\"" } else { label(arg.value) }
+        out.push("  ${label(arg.name)} = $value\n")
+    }
     for edit in p.edits { out.push(edit_text(edit)) }
     for path in p.paths {
         if path != p.title && path != p.cwd && !paths.contains(path) { out.push("  ${label(path)}\n") }
@@ -59,12 +77,17 @@ priv fn permission_text(request: str, p: odst.Permission, active: bool) -> str {
         out.push("  No diff provided.\n")
     } else if p.action == "execute" && p.command.is_empty() && p.code.is_empty() {
         out.push("  No command provided.\n")
-    } else if p.command.is_empty() && p.edits.is_empty() && p.paths.is_empty() && p.code.is_empty() && p.prompt.is_empty() {
+    } else if p.arguments.is_empty() && p.omitted.is_empty() && p.command.is_empty() &&
+              p.edits.is_empty() && p.paths.is_empty() && p.code.is_empty() && p.prompt.is_empty() {
         out.push("  No operation details provided.\n")
+    }
+    if !p.omitted.is_empty() {
+        let names = std.text.join([label(name) for name in p.omitted], ", ")
+        out.push("  Input values omitted  $names\n")
     }
     if p.truncated { out.push("  Preview truncated. Review the full operation before approving.\n") }
     for choice in p.options {
-        out.push("  answer $id ${label(choice.id)}  (${choice_text(choice)})\n")
+        out.push("  odst answer ${command_word(request)} ${command_word(choice.id)}  (${choice_text(choice)})\n")
     }
     out
 }

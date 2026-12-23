@@ -74,6 +74,10 @@ the launcher shares that token in the same private file. Clients with
 `ODST_URL` set always require an explicit token. Unset both variables for
 automatic local setup.
 
+Local discovery trusts your OS account. OpenCode starts without `ODST_TOKEN`,
+but any unrestricted process running as you can use the same discovery file
+to answer an approval. Run the gateway in projects you trust.
+
 To run the HTTP server independently, set a fresh `ODST_TOKEN` and run
 `odst-server "$PWD"`. Give authorized clients the same token. A remote client
 only needs the `odst` binary for its platform and the connection settings.
@@ -120,13 +124,16 @@ follows the original turn through completion, failure or cancellation. OpenCode
 can keep another request open after a rejection. Check `pending` before leaving.
 Withdrawn requests close immediately. Replay marks closed requests.
 
-Previews can show commands and working directories, proposed edits, MCP code
-and subagent instructions. The CLI escapes control characters and backslashes.
+Previews show available paths, search patterns, commands, working directories,
+background and timeout settings, proposed edits, MCP code and subagent instructions.
+They also show common target fields such as `table` and `id`. For other inputs,
+including environment variables, ODST lists the omitted keys and leaves their
+values out of the event history. The CLI escapes control characters and backslashes.
 For example, a newline appears as `\n` and a literal backslash followed by n as
-`\\n`. Diffs mark missing final newlines. Previews cover up to eight files and
-4 KiB per text field or side of an edit. Review the full operation if details
-are missing or truncated. The transcript includes these previews, which may
-contain sensitive data.
+`\\n`. Diffs mark missing final newlines. Previews cover up to eight files,
+12 extra arguments, 12 omitted key names and 4 KiB per text field or side
+of an edit. Review the full operation if details are missing or truncated.
+The transcript includes the displayed values, which may contain sensitive data.
 
 ## Check or stop a turn
 
@@ -178,6 +185,7 @@ Leaving that scope stops the agent. Run `blood test --release packages/core`
 to test core on its own.
 
 The [HTTP contract](packages/server/contract.blood) exposes six routes.
+Rebuild the server and CLI together when upgrading from numeric action IDs.
 Starting a turn returns `{"id":"a1b2c3d4e5f60718-1","cursor":1}`. Other writes
 return a numeric event cursor. Use that cursor to follow new events.
 

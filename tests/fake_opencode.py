@@ -99,6 +99,15 @@ for line in sys.stdin:
             ask("second", {"kind": "think", "title": "subagent", "rawInput": {
                 "agent": "explore", "description": "Find modules", "prompt": "List src files", "token": "secret",
             }})
+            update("tool_call", toolCallId="r", kind="read", title="Inspect", rawInput={"path": "README.md"})
+            ask("read", {"toolCallId": "r"})
+            ask("search", {"kind": "search", "title": "Grep", "rawInput": {"pattern": "Engine.Live"}})
+            ask("shell", {"kind": "execute", "title": "Build", "rawInput": {
+                "command": "make", "background": True, "timeout": 5, "env": {"TOKEN": "secret"},
+            }})
+            ask("record", {"kind": "other", "title": "demo_delete_record", "rawInput": {
+                "table": "users", "id": 7, "credentials": {"value": "secret"},
+            }})
         elif task == "withdraw":
             ask("withdrawn", {"kind": "read"})
             send(method="$/cancel_request", params={"requestId": "withdrawn"})

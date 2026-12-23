@@ -196,3 +196,66 @@ test "a blank result and an empty session ID fail before the first prompt" {
     receive(mut empty, std.json.Cursor.new(r#"{"id":2,"result":{"sessionId":""}}"#))?
     assert empty.status is .Offline { .. }
 }
+
+test "permission inputs survive partial updates and clear on replacement" {
+    let session = connected()?
+    let _ = start_turn(mut session, "read", .None)?
+    remember_tool(mut session, std.json.Cursor.new("""
+        {"toolCallId":"r","kind":"read","rawInput":{"filePath":"/work/doc.txt","offset":3}}
+        """))?
+    let original = preview(session, std.json.Cursor.new(r#"{"toolCallId":"r","rawInput":null,"locations":[]}"#))?
+    assert original.arguments.len() == 2
+    assert original.arguments[0].name == "filePath" && original.arguments[0].value == "/work/doc.txt"
+    assert original.arguments[1].value == "3"
+    assert session.tools.lookup("r") is .Some(ToolCall { detail: "doc.txt", .. })
+    let next = preview(session, std.json.Cursor.new("""
+        {"toolCallId":"r","rawInput":{"path":"second.txt","apiKey":"sensitive"}}
+        """))?
+    assert next.arguments.len() == 1 && next.arguments[0].value == "second.txt"
+    assert next.omitted.len() == 1 && next.omitted[0] == "apiKey"
+    assert !std.json.encode(next).contains("sensitive")
+    let cleared = preview(session, std.json.Cursor.new(r#"{"toolCallId":"r","rawInput":{}}"#))?
+    assert cleared.arguments.is_empty() && cleared.omitted.is_empty()
+}
+
+test "shell flags retain false and zero and unknown input values stay private" {
+    let session = connected()?
+    let p = preview(session, std.json.Cursor.new("""
+        {"rawInput":{"command":"make","workdir":"/work/lib","background":false,"timeout":0,
+                     "env":{"TOKEN":"hidden"},"headers":["hidden"],"path":{"text":"hidden"}}}
+        """))?
+    assert p.command == "make" && p.cwd == "/work/lib" && !p.truncated
+    assert p.arguments.len() == 2
+    assert p.arguments[0].name == "background" && p.arguments[0].value == "false"
+    assert p.arguments[1].name == "timeout" && p.arguments[1].value == "0"
+    assert std.text.join(p.omitted, ",") == "env,headers,path"
+    assert !std.json.encode(p).contains("hidden")
+    let unstructured = preview(session, std.json.Cursor.new(r#"{"rawInput":["hidden"]}"#))?
+    assert unstructured.omitted[0] == "rawInput" && !std.json.encode(unstructured).contains("hidden")
+}
+
+test "a preview bounds argument names, values and the number of omissions" {
+    let session = connected()?
+    let pattern = std.json.encode("€".repeat(2000))
+    let extra = ""
+    for i in 0..20 { extra.push(",\"extra$i\":\"hidden\"") }
+    let p = preview(session, std.json.Cursor.new("""
+        {"rawInput":{"pattern":$pattern,"${"k".repeat(200)}":"hidden"$extra}}
+        """))?
+    assert p.truncated && p.arguments[0].value.len == 4095
+    assert p.omitted.len() == PREVIEW_ARGUMENTS
+    assert !std.json.encode(p).contains("hidden")
+}
+
+test "replaced edit content never offers an obsolete diff" {
+    let session = connected()?
+    let _ = start_turn(mut session, "edit", .None)?
+    remember_tool(mut session, std.json.Cursor.new("""
+        {"toolCallId":"e","kind":"edit","content":[{"type":"diff","path":"f","newText":"old proposal"}]}
+        """))?
+    let p = preview(session, std.json.Cursor.new("""
+        {"toolCallId":"e","content":[{"type":"content","content":{"type":"text","text":"hidden"}}]}
+        """))?
+    assert p.action == "edit" && p.edits.is_empty()
+    assert !std.json.encode(p).contains("hidden")
+}

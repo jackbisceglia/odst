@@ -2,6 +2,7 @@ namespace odst
 
 priv const PREVIEW_BYTES: u64 = 4096
 priv const PREVIEW_FILES: u64 = 8
+priv const PREVIEW_ARGUMENTS: u64 = 12
 
 priv fn preview(session: Session, tool: std.json.Cursor) -> Permission fails { std.json.Bad } {
     let id = tool.str_or("toolCallId", "")?
@@ -11,19 +12,7 @@ priv fn preview(session: Session, tool: std.json.Cursor) -> Permission fails { s
     }
     p.action = tool.str_or("kind", p.action)?
     if tool.opt_str("title")? is .Some(title) { p.title = bounded(title, mut p.truncated) }
-    if tool.opt_field("rawInput")? is .Some(input) {
-        p.command = bounded(input_text(input, "command"), mut p.truncated)
-        p.code = bounded(input_text(input, "code"), mut p.truncated)
-        p.agent = bounded(input_text(input, "agent"), mut p.truncated)
-        p.description = bounded(input_text(input, "description"), mut p.truncated)
-        p.prompt = bounded(input_text(input, "prompt"), mut p.truncated)
-        p.cwd = ""
-        if !p.command.is_empty() {
-            let cwd = input_text(input, "cwd")
-            if cwd.is_empty() { cwd = input_text(input, "workdir") }
-            p.cwd = bounded(if cwd.is_empty() { session.cwd.clone() } else { cwd }, mut p.truncated)
-        }
-    }
+    if tool.opt_field("rawInput")? is .Some(input) { preview_inputs(mut p, input, session.cwd)? }
     if tool.opt_field("locations")? is .Some(locations) {
         p.paths.clear()
         while locations.next_elem()? is .Some(location) {
@@ -42,8 +31,62 @@ priv fn preview(session: Session, tool: std.json.Cursor) -> Permission fails { s
     p
 }
 
-priv fn input_text(input: std.json.Cursor, key: str) -> str {
-    input.str_or(key, "") ?? ""
+priv fn visible_input(name: str, kind: std.json.Kind) -> bool {
+    match name {
+        "command" | "code" | "agent" | "description" | "prompt" | "cwd" | "workdir" |
+        "path" | "filePath" | "pattern" | "table" | "include" | "glob" => kind == .Str,
+        "id" => kind == .Str || kind == .Number,
+        "timeout" | "limit" | "offset" => kind == .Number,
+        "background" => kind == .Bool,
+        _ => false,
+    }
+}
+
+priv fn omit_input(mut p: Permission, move name: str) {
+    if p.omitted.len() < PREVIEW_ARGUMENTS { p.omitted.push(move name) }
+    else { p.truncated = true }
+}
+
+priv fn preview_inputs(mut p: Permission, input: std.json.Cursor, cwd: str) fails { std.json.Bad } {
+    p.command = ""
+    p.code = ""
+    p.agent = ""
+    p.description = ""
+    p.prompt = ""
+    p.cwd = ""
+    p.arguments.clear()
+    p.omitted.clear()
+    if input.kind()? != .Object {
+        p.omitted.push("rawInput")
+        return
+    }
+    let fields = input
+    let workdir = ""
+    while fields.next_field()? is .Some(field) {
+        if field.key_raw.len > 128 { p.truncated = true; continue }
+        let name = field.key_str()?
+        let kind = field.value.kind()?
+        if !visible_input(name, kind) {
+            omit_input(mut p, move name)
+            continue
+        }
+        let text = if kind == .Str { field.value.as_str()? } else { std.bytes.to_str(field.value.raw()?) ?? "" }
+        let value = bounded(text, mut p.truncated)
+        match name {
+            "command" => p.command = move value,
+            "code" => p.code = move value,
+            "agent" => p.agent = move value,
+            "description" => p.description = move value,
+            "prompt" => p.prompt = move value,
+            "cwd" => p.cwd = move value,
+            "workdir" => workdir = move value,
+            _ if p.arguments.len() < PREVIEW_ARGUMENTS => p.arguments.push(ArgumentPreview { name, value }),
+            _ => p.truncated = true,
+        }
+    }
+    if p.cwd.is_empty() { p.cwd = workdir }
+    else if !workdir.is_empty() && workdir != p.cwd { omit_input(mut p, "workdir") }
+    if !p.command.is_empty() && p.cwd.is_empty() { p.cwd = bounded(cwd, mut p.truncated) }
 }
 
 priv fn bounded(text: view str, mut truncated: bool) -> str {

@@ -9,18 +9,13 @@ priv fn tool_path(cwd: str, path: str) -> str {
     path.strip_prefix("$cwd/") ?? path.clone()
 }
 
-priv fn tool_detail(cwd: str, tool: std.json.Cursor, p: Permission, call: ToolCall) -> str fails { std.json.Bad } {
+priv fn tool_detail(cwd: str, p: Permission, call: ToolCall) -> str {
     if !p.command.is_empty() { return p.command.clone() }
-    if tool.opt_field("rawInput")? is .Some(input) {
-        if p.action == "search" {
-            let pattern = input_text(input, "pattern")
-            if !pattern.is_empty() { return pattern }
-        } else if p.action == "read" || p.action == "edit" {
-            let path = input_text(input, "path")
-            if !path.is_empty() { return tool_path(cwd, path) }
+    for arg in p.arguments {
+        if p.action == "search" && arg.name == "pattern" { return arg.value.clone() }
+        if (p.action == "read" || p.action == "edit") && (arg.name == "path" || arg.name == "filePath") {
+            return tool_path(cwd, arg.value)
         }
-    } else if !call.detail.is_empty() && (p.action == "search" || tool.opt_field("locations")?.is_none()) {
-        return call.detail.clone()
     }
     if !p.description.is_empty() { return p.description.clone() }
     if !p.paths.is_empty() && p.paths[0] != cwd { return tool_path(cwd, p.paths[0]) }
@@ -50,7 +45,7 @@ priv fn remember_tool(mut session: Session, tool: std.json.Cursor) fails { std.j
         else if !p.title.is_empty() { call.name = tool_summary(p.title, 64) }
         else if !p.command.is_empty() { call.name = "shell" }
     }
-    call.detail = tool_summary(tool_detail(session.cwd, tool, p, call)?, 512)
+    call.detail = tool_summary(tool_detail(session.cwd, p, call), 512)
     if call.status == .Completed || call.status == .Failed {
         let _ = session.previews.remove(id)
     } else {
