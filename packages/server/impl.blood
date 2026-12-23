@@ -40,14 +40,14 @@ priv fn dispatch(req: http.Request) -> http.Response needs { odst.Engine } fails
             http.Response.json(202, odst.Engine.start(turn.prompt, turn.outputPrompt)?)
         },
         ANSWER => {
-            let id = std.num.parse_u64(req.param(0) ?? "") ?? 0
-            if id == 0 { return http.Response.text(400, "Invalid request number") }
+            let id = req.param(0) ?? ""
+            if !odst.valid_action_id(id) { return http.Response.text(400, "Invalid request ID") }
             let reply = req.json<Answer>()?
             http.Response.json(202, odst.Engine.answer(id, reply.option)?)
         },
         CANCEL => {
-            let turn = std.num.parse_u64(req.param(0) ?? "") ?? 0
-            if turn == 0 { return http.Response.text(400, "Invalid turn number") }
+            let turn = req.param(0) ?? ""
+            if !odst.valid_action_id(turn) { return http.Response.text(400, "Invalid turn ID") }
             http.Response.json(202, odst.Engine.cancel(turn)?)
         },
         _ => http.Response.status(404),

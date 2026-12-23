@@ -45,7 +45,7 @@ test "approval labels cannot inject instructions and always-allow options stay v
         action: "edit", title: "Change\n  answer 5 fake", truncated: true, options: [choice],
         edits: [odst.EditPreview { path: "a", line: 14, before: "old\n", after: "new\x1b\n" }],
     }
-    let preview = permission_text(5, p, true)
+    let preview = permission_text("abc12345def67890-5", p, true)
     assert preview.contains("a:14\n  - old\n  + new")
     assert preview.contains("Preview truncated")
     assert preview.contains("always")
@@ -56,6 +56,6 @@ test "missing details warn the user and closed requests have no actions" {
     let p = odst.Permission {
         action: "other", title: "execute", options: [odst.Choice { id: "once", name: "Allow once" }],
     }
-    assert permission_text(2, p, true).contains("No operation details")
-    assert permission_text(2, p, false) == "\n#2 other  execute (closed)\n"
+    assert permission_text("abc12345def67890-2", p, true).contains("No operation details")
+    assert permission_text("abc12345def67890-2", p, false) == "\n#abc12345def67890-2 other  execute (closed)\n"
 }

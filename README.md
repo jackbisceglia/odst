@@ -50,7 +50,7 @@ odst start
 odst ask 'What is this project?'
 ```
 
-`ask` returns the turn number immediately. When the turn finishes, ask a
+`ask` returns the turn ID immediately. When the turn finishes, ask a
 follow-up. Use `odst send 'Which file should I read first?'` to stream the
 reply in the second pane too. Run `odst watch` to attach another viewer.
 
@@ -105,12 +105,15 @@ You can close the second pane and answer from another terminal.
 
 ```sh
 odst pending
-odst answer 4 once   # use the request number and option shown
+odst answer a1b2c3d4e5f60718-4 once   # use the full request ID and option shown
 odst watch           # replay from the start, then follow
 ```
 
-Turn and request numbers are event IDs. Text and tool updates use IDs too,
-so the numbers can skip.
+Every gateway starts a thread with a fresh random ID. Turn and request IDs
+include that thread ID, so a command saved in shell history cannot target
+another project after a restart. Use the whole ID, including the prefix.
+The prefix is public and independent of the bearer token.
+
 Only one answer is accepted per request. If other requests were already open,
 `answer` shows the ones still pending and returns to the shell. Otherwise it
 follows the original turn through completion, failure or cancellation. OpenCode
@@ -128,13 +131,13 @@ contain sensitive data.
 ## Check or stop a turn
 
 ```sh
-odst status          # e.g. Running turn 1
+odst status          # e.g. Running turn a1b2c3d4e5f60718-1
 odst watch --after 2 # replay events after event 2 and keep following
-odst cancel 1        # stop only turn 1
+odst cancel a1b2c3d4e5f60718-1  # stop only this turn
 ```
 
-`odst cancel` without a number looks up the active turn
-and sends its number, so a delayed request cannot stop a newer turn. ODST closes
+`odst cancel` without an ID looks up the active turn
+and sends its ID, so a delayed request cannot stop a newer turn. ODST closes
 pending approvals and waits for OpenCode to finish cancelling. A client following
 the cancelled turn exits with code 130.
 
@@ -174,17 +177,18 @@ without HTTP. A Blood host provides `odst.Engine.Live(cwd)` and calls
 Leaving that scope stops the agent. Run `blood test --release packages/core`
 to test core on its own.
 
-The [HTTP contract](packages/server/contract.blood) exposes six routes. Successful
-writes return the latest event number. Use that number to follow new events.
+The [HTTP contract](packages/server/contract.blood) exposes six routes.
+Starting a turn returns `{"id":"a1b2c3d4e5f60718-1","cursor":1}`. Other writes
+return a numeric event cursor. Use that cursor to follow new events.
 
 | Request | Purpose |
 | --- | --- |
-| `GET /status` | Read the agent state and active turn number, if any. |
+| `GET /status` | Read the agent state and active turn (`id` and `cursor`), if any. |
 | `POST /turns` | Send `{"prompt":"Read README.md"}` with an optional first-turn `outputPrompt`. |
-| `POST /turns/{turn}/cancel` | Stop the turn identified by its start event number. |
+| `POST /turns/{turn}/cancel` | Stop the turn identified by its full ID. |
 | `GET /events/{after}` | Read all events after a cursor, starting at zero. |
-| `GET /permissions` | Read open permission requests. |
-| `POST /permissions/{request}` | Select an offered option, for example `{"option":"once"}`. |
+| `GET /permissions` | Read open permission events. Each ID is in `change.PermissionRequested.request`. |
+| `POST /permissions/{request}` | Use the full request ID and an offered option, for example `{"option":"once"}`. |
 
 The core contracts describe the state behind these routes.
 
@@ -211,8 +215,7 @@ agent and approve its tools.
 
 Events live in memory until shutdown. Keep experimental threads short because a
 full replay returns the entire transcript. The CLI accepts replies up to 64 MiB.
-Start each server with a fresh token
-and discard old turn numbers, request numbers and cursors. Restarting the
-gateway creates a fresh thread.
+Start each server with a fresh token. Restarting the gateway creates a fresh
+thread. Begin replay at cursor zero after a restart.
 Other harnesses, persistence and tool-based results are still
 [design ideas](docs/brainstorm.md).

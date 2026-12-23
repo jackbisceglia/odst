@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -14,6 +15,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "odst"
 SERVER = ROOT / "odst-server"
+ACTION_ID = r"[0-9a-f]{16}-[1-9][0-9]*"
+
+
+def choices(text):
+    return re.findall(rf"^  answer ({ACTION_ID}) once ", text, re.MULTILINE)
 
 
 class GatewayCase(unittest.TestCase):
@@ -87,9 +93,9 @@ class LocalSessionTest(GatewayCase):
         self.session = self.project / "odst" / f"{self.port}.token"
         self.transcript = self.project / "transcript"
 
-    def launch(self):
+    def launch(self, cwd=None):
         with self.transcript.open("w") as log:
-            process = subprocess.Popen([CLI, "start"], cwd=self.project, env=self.env,
+            process = subprocess.Popen([CLI, "start"], cwd=cwd or self.project, env=self.env,
                                        stdout=log, stderr=subprocess.STDOUT)
         self.addCleanup(process.wait, timeout=4)
         self.addCleanup(process.terminate)
@@ -97,27 +103,56 @@ class LocalSessionTest(GatewayCase):
         self.assertIsNone(process.poll(), self.transcript.read_text())
         return process
 
+    def handoff(self):
+        started = self.cli("ask", "handoff")
+        self.assertRegex(started, rf"^Started turn {ACTION_ID}\.\n$")
+        turn = started.split()[-1].removesuffix(".")
+        self.wait_for(lambda: len(choices(self.transcript.read_text())) == 2)
+        pending = choices(self.cli("pending"))
+        self.assertEqual(pending, choices(self.transcript.read_text()))
+        self.assertEqual(len({turn, *pending}), 3)
+        self.assertEqual(self.cli("status"), f"Running turn {turn}\n")
+        return turn, pending
+
     def test_two_panes_without_environment_setup(self):
         owner = self.launch()
         self.assertEqual(self.session.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.session.stat().st_mode & 0o777, 0o600)
         token = self.session.read_text()
         self.assertRegex(token, r"^[0-9a-f]{64}$")
-        self.assertEqual(self.cli("ask", "handoff"), "Started turn 1.\n")
-        self.wait_for(lambda: "answer 3 once" in self.transcript.read_text())
+        _, (edit, shell) = self.handoff()
         self.assertIn("make test", self.cli("pending"))
         self.assertIn("already running", self.cli("start", status=1))
-        self.assertIn("Running turn 1", self.cli("status"))
-        self.cli("answer", "2", "once")
-        self.cli("answer", "3", "once")
+        self.cli("answer", edit, "once")
+        self.cli("answer", shell, "once")
         self.assertEqual(self.cli("send", "echo"), "echo\n")
-        self.wait_for(lambda: "#3 answered once" in self.transcript.read_text())
+        self.wait_for(lambda: f"#{shell} answered once" in self.transcript.read_text())
         owner.send_signal(signal.SIGINT)
         self.assertEqual(owner.wait(timeout=4), 0)
         self.assertTrue(self.reaped())
         self.assertFalse(self.session.exists())
         self.assertNotIn(token, self.transcript.read_text())
         self.assertIn("odst start", self.cli("status", status=1))
+
+    def test_old_commands_cannot_approve_or_cancel_another_project_on_the_same_port(self):
+        first = self.launch()
+        old_turn, old_requests = self.handoff()
+        first.terminate()
+        self.assertEqual(first.wait(timeout=4), 0)
+
+        other = self.project / "another-project"
+        other.mkdir()
+        self.launch(other)
+        turn, requests = self.handoff()
+        self.assertNotEqual(old_turn, turn)
+        self.assertTrue(set(old_requests).isdisjoint(requests))
+        self.assertIn("409", self.cli("answer", old_requests[0], "once", status=1))
+        self.assertIn("409", self.cli("cancel", old_turn, status=1))
+        self.assertIn("odst pending", self.cli("answer", "2", "once", status=1))
+        self.assertIn("odst status", self.cli("cancel", "1", status=1))
+        self.assertEqual(choices(self.cli("pending")), requests)
+        self.assertEqual(self.cli("status"), f"Running turn {turn}\n")
+        self.assertIn("Turn cancelled", self.cli("cancel", turn))
 
     def test_explicit_gateway_never_uses_local_credentials(self):
         self.launch()
@@ -137,7 +172,7 @@ class LocalSessionTest(GatewayCase):
         self.assertIn("odst start", self.cli("status", status=1))
         self.launch()
         self.assertNotEqual(self.session.read_text(), token)
-        self.assertIn("Started turn 1", self.cli("ask", "echo"))
+        self.assertRegex(self.cli("ask", "echo"), rf"Started turn {ACTION_ID}\.")
 
     def test_failed_start_does_not_leave_a_token(self):
         self.env["PATH"] = str(self.project / "missing")
@@ -185,6 +220,9 @@ class GatewayTest(GatewayCase):
         self.start_gateway()
         self.wait_for(lambda: self.get("/status") == "Idle")
 
+    def pending_ids(self):
+        return [e["change"]["PermissionRequested"]["request"] for e in self.get("/permissions")]
+
     def test_tool_activity_is_replayable_and_does_not_pollute_piped_answers(self):
         sent = subprocess.run([CLI, "send", "tools"], env=self.env, capture_output=True, text=True, timeout=8)
         self.assertEqual(sent.returncode, 0, sent.stderr)
@@ -212,13 +250,14 @@ class GatewayTest(GatewayCase):
             sender.send_signal(signal.SIGINT)
             self.assertIn(sender.wait(timeout=2), (-signal.SIGINT, 130))
         self.assertIn("a.txt:1\n  - old\n  + new", self.cli("pending"))
-        remaining = self.cli("answer", "2", "once")
-        self.assertIn("answer 3 once", remaining)
+        edit, shell = self.pending_ids()
+        remaining = self.cli("answer", edit, "once")
+        self.assertIn(f"answer {shell} once", remaining)
         self.assertIn("make test", remaining)
-        self.assertIn("409", self.cli("answer", "2", "once", status=1))
-        self.cli("answer", "3", "once")
+        self.assertIn("409", self.cli("answer", edit, "once", status=1))
+        self.cli("answer", shell, "once")
         replay = self.get("/events/3")
-        self.assertEqual([e["change"]["PermissionAnswered"]["request"] for e in replay[:-1]], [2, 3])
+        self.assertEqual([e["change"]["PermissionAnswered"]["request"] for e in replay[:-1]], [edit, shell])
         self.assertEqual(replay[-1]["change"], "TurnFinished")
 
     def test_disconnect_stops_the_child_before_reporting_failure(self):
@@ -243,10 +282,11 @@ class GatewayTest(GatewayCase):
             [CLI, "send", "previews"], env=self.env, stdout=log, stderr=subprocess.PIPE, text=True
         ) as sender:
             try:
-                self.wait_for(lambda: "answer 4 once" in output.read_text())
+                self.wait_for(lambda: len(choices(output.read_text())) == 2)
                 pending = self.cli("pending")
-                self.assertIn("Running turn 1", self.cli("status"))
-                self.assertIn("409", self.cli("cancel", "2", status=1))
+                request, _ = self.pending_ids()
+                self.assertRegex(self.cli("status"), rf"Running turn {ACTION_ID}")
+                self.assertIn("409", self.cli("cancel", request, status=1))
                 self.assertIn("Turn cancelled", self.cli("cancel"))
                 _, error = sender.communicate(timeout=3)
             finally:
@@ -261,19 +301,21 @@ class GatewayTest(GatewayCase):
         self.assertNotIn("secret", json.dumps(events))
         self.assertEqual(events[-1]["change"], "TurnCancelled")
         self.assertEqual(self.get("/status"), "Idle")
-        self.assertIn("409", self.cli("answer", "3", "once", status=1))
+        self.assertIn("409", self.cli("answer", request, "once", status=1))
         self.assertEqual(self.cli("send", "echo"), "echo\n")
 
     def test_withdrawal_is_replayed_and_cannot_be_answered(self):
-        self.assertIn("#2 withdrawn", self.cli("send", "withdraw"))
+        output = self.cli("send", "withdraw")
+        request = self.get("/events/1")[0]["change"]["PermissionRequested"]["request"]
+        self.assertIn(f"#{request} withdrawn", output)
         self.assertEqual(self.get("/permissions"), [])
-        self.assertIn("409", self.cli("answer", "2", "once", status=1))
-        self.assertEqual(self.get("/events/2")[0]["change"], {"PermissionWithdrawn": {"request": 2}})
+        self.assertIn("409", self.cli("answer", request, "once", status=1))
+        self.assertEqual(self.get("/events/2")[0]["change"], {"PermissionWithdrawn": {"request": request}})
 
     def test_broken_pipe_has_an_actionable_error(self):
         self.request("/turns", {"prompt": "closed-input"})
         self.wait_for(lambda: self.get("/permissions"))
-        self.assertIn("Agent closed its input", self.cli("answer", "2", "once", status=1))
+        self.assertIn("Agent closed its input", self.cli("answer", self.pending_ids()[0], "once", status=1))
         self.assertTrue(self.reaped())
 
     def test_valid_prefix_survives_a_malformed_frame_and_watch_reports_offline(self):
@@ -298,7 +340,7 @@ class GatewayTest(GatewayCase):
         self.wait_for(lambda: self.get("/permissions"))
         self.assertIn("big.txt:2\n  - old\n  + new", self.cli("pending"))
         self.assertLess(len(json.dumps(self.get("/events/0"))), 1024)
-        self.cli("answer", "2", "once")
+        self.cli("answer", self.pending_ids()[0], "once")
 
     def test_oversize_restarts_without_retrying_the_task(self):
         output = self.cli("send", "oversize", "--result", "stay brief", status=1)
@@ -312,8 +354,10 @@ class GatewayTest(GatewayCase):
         self.assertEqual(self.cli("send", "echo"), "echo\n")
 
     def test_unresponsive_agent_is_stopped_after_cancel(self):
-        self.request("/turns", {"prompt": "stuck"})
-        self.assertIn("did not acknowledge", self.cli("cancel", "1", status=1))
+        turn = self.request("/turns", {"prompt": "stuck"})
+        self.assertEqual(turn, self.get("/status")["Running"]["turn"])
+        self.assertEqual(turn["cursor"], 1)
+        self.assertIn("did not acknowledge", self.cli("cancel", turn["id"], status=1))
         self.wait_for(lambda: self.get("/status") == "Idle")
-        self.assertIn("409", self.cli("cancel", "1", status=1))
+        self.assertIn("409", self.cli("cancel", turn["id"], status=1))
         self.assertIn("reply when finished", self.cli("send", "echo"))

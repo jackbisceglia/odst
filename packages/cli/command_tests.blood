@@ -10,7 +10,7 @@ priv fn approval(number: u64) -> odst.Event {
         action: "execute", title: "Build", command: "make test", cwd: "/work",
         options: [odst.Choice { id: "once", name: "Allow once", kind: "allow_once" }],
     }
-    odst.Event { number, change: .PermissionRequested { permission } }
+    odst.Event { number, change: .PermissionRequested { request: "abc12345def67890-$number", permission } }
 }
 
 test "the public command names and flags parse without a gateway" {
@@ -22,27 +22,27 @@ test "the public command names and flags parse without a gateway" {
     assert cli.parse<Command>(["pending"])? is .Pending
     assert cli.parse<Command>(["status"])? is .Status
     assert cli.parse<Command>(["cancel"])? is .Cancel { turn: .None }
-    assert cli.parse<Command>(["cancel", "5"])? is .Cancel { turn: .Some(5) }
-    assert cli.parse<Command>(["answer", "2", "once"])? is .Answer { request: 2, option: "once" }
-    assert (try cli.parse<Command>(["answer", "2"])).is_err()
+    assert cli.parse<Command>(["cancel", "abc12345def67890-5"])? is .Cancel { turn: .Some("abc12345def67890-5") }
+    assert cli.parse<Command>(["answer", "abc12345def67890-2", "once"])? is .Answer { request: "abc12345def67890-2", option: "once" }
+    assert (try cli.parse<Command>(["answer", "abc12345def67890-2"])).is_err()
     assert (try cli.parse<Command>(["watch", "--after", "-1"])).is_err()
 }
 
 test "ask returns the accepted turn without following its events" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
-        http.ClientStubCtrl.on_post("/turns", 202, "9")
+        http.ClientStubCtrl.on_post("/turns", 202, r#"{"id":"abc12345def67890-9","cursor":9}"#)
         assert run(test_gateway(), .Ask { prompt: "count", result: .Some("one number") })? == 0
         assert http.ClientStubCtrl.request_count() == 1
         let .Json { data } = http.ClientStubCtrl.requests()[0].body else { assert false; return }
         let task = std.json.decode<StartTurn>(data)?
         assert task.prompt == "count" && task.outputPrompt == .Some("one number")
-        assert std.sys.Stdio.Capture.stdout_text()? == "Started turn 9.\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "Started turn abc12345def67890-9.\n"
     }
 }
 
 test "send authenticates, encodes the standing instruction and follows the accepted cursor" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
-        http.ClientStubCtrl.on_post("/turns", 202, "4")
+        http.ClientStubCtrl.on_post("/turns", 202, r#"{"id":"abc12345def67890-4","cursor":4}"#)
         http.ClientStubCtrl.on_get("/events/4", 200, """
             [{"number":5,"change":{"Text":{"text":"done"}}},{"number":6,"change":"TurnFinished"}]
             """)
@@ -58,15 +58,15 @@ test "send authenticates, encodes the standing instruction and follows the accep
 
 test "answer stops at its own failure even when a newer approval is already pending" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
-        http.ClientStubCtrl.on_post("/permissions/2", 202, "3")
+        http.ClientStubCtrl.on_post("/permissions/abc12345def67890-2", 202, "3")
         http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/permissions", 200, [approval(6)])
         let events: Vec<odst.Event> = [
             odst.Event { number: 4, change: .TurnFailed { reason: "original error" } },
-            odst.Event { number: 5, change: .TurnStarted { prompt: "next" } },
+            odst.Event { number: 5, change: .TurnStarted { turn: "abc12345def67890-5", prompt: "next" } },
             approval(6),
         ]
         http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/events/3", 200, events)
-        assert run(test_gateway(), .Answer { request: 2, option: "once" })? == 1
+        assert run(test_gateway(), .Answer { request: "abc12345def67890-2", option: "once" })? == 1
         assert std.sys.Stdio.Capture.stderr_text()?.contains("original error")
         assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
     }
@@ -74,11 +74,11 @@ test "answer stops at its own failure even when a newer approval is already pend
 
 test "answer shows requests which were already open and returns" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
-        http.ClientStubCtrl.on_post("/permissions/2", 202, "4")
+        http.ClientStubCtrl.on_post("/permissions/abc12345def67890-2", 202, "4")
         http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/permissions", 200, [approval(3)])
-        assert run(test_gateway(), .Answer { request: 2, option: "once" })? == 0
+        assert run(test_gateway(), .Answer { request: "abc12345def67890-2", option: "once" })? == 0
         let output = std.sys.Stdio.Capture.stdout_text()?
-        assert output.contains("answer 3 once") && output.contains("make test") && output.contains("/work")
+        assert output.contains("answer abc12345def67890-3 once") && output.contains("make test") && output.contains("/work")
         assert http.ClientStubCtrl.request_count() == 2
     }
 }
@@ -87,22 +87,22 @@ test "replay closes answered requests without offering another answer" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
         let events: Vec<odst.Event> = [
             approval(2),
-            odst.Event { number: 3, change: .PermissionAnswered { request: 2, option: "once" } },
+            odst.Event { number: 3, change: .PermissionAnswered { request: "abc12345def67890-2", option: "once" } },
             odst.Event { number: 4, change: .TurnFinished },
         ]
         http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/events/1", 200, events)
         http.ClientStubCtrl.on_get("/permissions", 200, "[]")
-        assert follow(test_gateway(), 1, .Turn)? == 0
+        assert follow(test_gateway(), 1, .Turn { id: "abc12345def67890-1" })? == 0
         let output = std.sys.Stdio.Capture.stdout_text()?
-        assert output.contains("Build (closed)") && output.contains("#2 answered once")
-        assert !output.contains("answer 2 once")
+        assert output.contains("Build (closed)") && output.contains("#abc12345def67890-2 answered once")
+        assert !output.contains("answer abc12345def67890-2 once")
     }
 }
 
 test "cancel targets the observed turn and reports if it finished first" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), TestClient } {
-        http.ClientStubCtrl.on_get("/status", 200, r#"{"Running":{"turn":4}}"#)
-        http.ClientStubCtrl.on_post("/turns/4/cancel", 202, "5")
+        http.ClientStubCtrl.on_get("/status", 200, r#"{"Running":{"turn":{"id":"abc12345def67890-4","cursor":4}}}"#)
+        http.ClientStubCtrl.on_post("/turns/abc12345def67890-4/cancel", 202, "5")
         http.ClientStubCtrl.on_get("/events/5", 200, r#"[{"number":6,"change":"TurnFinished"}]"#)
         let _ = run(test_gateway(), .Cancel { turn: .None }) catch {
             Failure { message } => { assert message.contains("finished before cancellation"); return },

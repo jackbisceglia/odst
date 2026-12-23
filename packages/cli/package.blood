@@ -2,7 +2,7 @@ Package {
     name: "odst_cli"
     entry: "odst_cli.main"
     deps: [
-        Dep { name: "odst", caps: [.Process, .Env, .Clock] }
+        Dep { name: "odst", caps: [.Process, .Env, .Clock, .Random] }
         Dep {
             name: "diff"
             source: .Blood

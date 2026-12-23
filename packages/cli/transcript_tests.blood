@@ -30,24 +30,24 @@ test "replay separates turns, tools and text without repeated updates or extra n
     provide { std.sys.Stdio.Capture } {
         let ui = Transcript { term: Terminal { display: .Plain }, mode: .Watch }
         let events: Vec<odst.Event> = [
-            odst.Event { number: 1, change: .TurnStarted { prompt: "What is this?" } },
+            odst.Event { number: 1, change: .TurnStarted { turn: "abc12345def67890-1", prompt: "What is this?" } },
             odst.Event { number: 2, change: .Text { text: "Checking." } },
             read_event(.Pending), read_event(.Running), read_event(.Completed),
             odst.Event { number: 6, change: .Text { text: "An agent." } },
             odst.Event { number: 7, change: .Text { text: "\n" } },
             odst.Event { number: 8, change: .TurnFinished },
-            odst.Event { number: 9, change: .TurnStarted { prompt: "Really?" } },
+            odst.Event { number: 9, change: .TurnStarted { turn: "abc12345def67890-9", prompt: "Really?" } },
         ]
         for event in events { show(mut ui, event, false)? }
         let output = std.sys.Stdio.Capture.stdout_text()?
-        assert output == "\nYou  ·  turn 1\nWhat is this?\n\nOpenCode\nChecking.\n\n  ✓ read      README.md\n\nAn agent.\n\nYou  ·  turn 9\nReally?\n\nOpenCode\n"
+        assert output == "\nYou  ·  turn abc12345def67890-1\nWhat is this?\n\nOpenCode\nChecking.\n\n  ✓ read      README.md\n\nAn agent.\n\nYou  ·  turn abc12345def67890-9\nReally?\n\nOpenCode\n"
     }
 }
 
 test "a running tool replaces the working line and a failure stays visible" {
     provide { std.sys.Stdio.Capture } {
-        let ui = Transcript { term: Terminal { display: .Color }, mode: .Turn }
-        begin(mut ui, 1)?
+        let ui = Transcript { term: Terminal { display: .Color }, mode: .Turn { id: "abc12345def67890-1" } }
+        begin(mut ui)?
         progress(mut ui)?
         progress(mut ui)?
         clear_progress(mut ui)?

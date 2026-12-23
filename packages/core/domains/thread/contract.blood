@@ -1,10 +1,17 @@
 namespace odst
 
 pub struct Thread {
+    priv id: str,
     priv result: Result = Result {},
     priv status: ThreadStatus = .Idle,
     priv history: Vec<Event> = [],
     priv pending: Vec<u64> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct Turn {
+    pub id: str,
+    pub cursor: u64,
 }
 
 @derive(Copy, Eq)

@@ -19,13 +19,13 @@ priv struct Transcript {
     progress: bool = false,
 }
 
-priv fn begin(mut ui: Transcript, cursor: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn begin(mut ui: Transcript) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if ui.term.display == .Pipe { return }
     let header = match ui.mode {
         .Watch => paint(ui.term, "2", "Watching ODST  ·  Ctrl-C to detach"),
-        .Turn => {
+        .Turn { id } => {
             ui.block = .Ready
-            "${paint(ui.term, "1;36", "OpenCode")}${paint(ui.term, "2", "  ·  turn $cursor")}"
+            "${paint(ui.term, "1;36", "OpenCode")}${paint(ui.term, "2", "  ·  turn ${label(id)}")}"
         },
         .Answer => { ui.block = .Ready; paint(ui.term, "1;36", "OpenCode") },
         .Cancel => paint(ui.term, "2", "Cancelling…"),
@@ -81,23 +81,23 @@ priv fn show(mut ui: Transcript, event: odst.Event, active: bool) needs { std.sy
     close_text(mut ui)?
     ui.block = .Idle
     let output = match event.change {
-        .TurnStarted { prompt } => {
+        .TurnStarted { turn: id, prompt } => {
             ui.block = .Ready
             let user = paint(ui.term, "1;35", "You")
-            let turn = paint(ui.term, "2", "  ·  turn ${event.number}")
+            let turn = paint(ui.term, "2", "  ·  turn ${label(id)}")
             let agent = paint(ui.term, "1;36", "OpenCode")
             "\n$user$turn\n${readable(prompt)}\n\n$agent\n"
         },
-        .PermissionRequested { permission } => {
+        .PermissionRequested { request, permission } => {
             ui.block = .Permission
-            permission_text(event.number, permission, active)
+            permission_text(request, permission, active)
         },
         .PermissionAnswered { request, option } => {
             ui.block = .Ready
-            paint(ui.term, "2", "#$request answered ${label(option)}\n")
+            paint(ui.term, "2", "#${label(request)} answered ${label(option)}\n")
         },
-        .PermissionWithdrawn { request } => paint(ui.term, "2", "#$request withdrawn\n"),
-        .TurnCancelRequested { turn } => "Cancelling turn $turn.\n",
+        .PermissionWithdrawn { request } => paint(ui.term, "2", "#${label(request)} withdrawn\n"),
+        .TurnCancelRequested { turn } => "Cancelling turn ${label(turn)}.\n",
         .TurnCancelled => "Turn cancelled.\n",
         .TurnFailed { reason } => {
             std.sys.Stdio.eprintln("Turn failed. ${readable(reason)}")

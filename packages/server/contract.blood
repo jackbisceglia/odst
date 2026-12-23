@@ -1,6 +1,6 @@
 namespace server
 
-/// Writes return the new event number.
+/// Starting a turn returns its ID and cursor. Other writes return the new cursor.
 priv fn api_routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
     routes.add(.Get, "/status", STATUS)?
     routes.add(.Post, "/turns", START)?

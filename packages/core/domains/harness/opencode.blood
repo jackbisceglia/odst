@@ -5,7 +5,7 @@ priv struct Session {
     cwd: str,
     id: str = "",
     status: EngineStatus = .Starting,
-    request_ids: Map<u64, str>,
+    request_ids: Map<str, str>,
     previews: Map<str, Permission> = Map.new(),
     tools: Map<str, ToolCall> = Map.new(),
     stream: JsonStream,
@@ -31,16 +31,16 @@ priv fn request(id: u64, method: str, params: str) -> str {
     """
 }
 
-priv fn new_session(cwd: str) -> Session {
+priv fn new_session(cwd: str, move thread: Thread) -> Session {
     let stream = new_json_stream()
     queue_json(mut stream, request(1, "initialize", r#"{"protocolVersion":1,"clientCapabilities":{}}"#))
-    Session { thread: Thread.new(), cwd: cwd.clone(), request_ids: Map.new(), stream }
+    Session { thread, cwd: cwd.clone(), request_ids: Map.new(), stream }
 }
 
-priv fn send_prompt(mut session: Session, prompt: str) {
+priv fn send_prompt(mut session: Session, turn: Turn, prompt: str) {
     // IDs 1 and 2 belong to initialize and session/new.
-    let id = session.thread.cursor() + 2
-    session.status = .Running { turn: session.thread.cursor() }
+    let id = turn.cursor + 2
+    session.status = .Running { turn: turn.clone() }
     let session_id = std.json.encode(session.id)
     let text = std.json.encode(prompt)
     let params = """
@@ -77,7 +77,7 @@ priv fn poll_session(mut session: Session, mut child: std.sys.IoChild) -> Stream
 
 priv fn prompt_id(session: Session) -> Option<u64> {
     match session.status {
-        .Running { turn } | .Cancelling { turn } => .Some(turn + 2),
+        .Running { turn } | .Cancelling { turn } => .Some(turn.cursor + 2),
         _ => .None,
     }
 }
@@ -189,6 +189,6 @@ priv fn permission(mut session: Session, params: std.json.Cursor, move id: str) 
         send_cancelled(mut session, id)
         return
     }
-    let number = session.thread.ask(move request)?
-    session.request_ids.insert(number, move id)
+    let request_id = session.thread.ask(move request)?
+    session.request_ids.insert(move request_id, move id)
 }

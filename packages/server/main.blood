@@ -49,6 +49,10 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
                 })?
             }
         } catch {
+            std.os.Errno { .. } => {
+                std.sys.Stdio.eprintln("Cannot generate a thread ID.")
+                return 1
+            },
             std.sys.IoError { path: "opencode", kind } => {
                 std.sys.Stdio.eprintln("Cannot start opencode in $cwd ($kind). Check PATH and project permissions.")
                 return 1

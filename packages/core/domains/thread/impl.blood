@@ -1,10 +1,26 @@
 namespace odst
 
-pub fn Thread.new() -> Thread {
-    Thread {}
+priv const THREAD_ID_BYTES: u64 = 8
+
+pub fn Thread.new() -> Thread needs { std.sys.Random } fails { std.os.Errno } {
+    Thread { id: std.text.to_hex(std.sys.Random.bytes(THREAD_ID_BYTES)?) }
 }
 
-pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<str>) -> str fails { ThreadError } {
+priv fn next_action_id(thread: Thread) -> str {
+    "${thread.id}-${thread.cursor() + 1}"
+}
+
+pub fn valid_action_id(id: str) -> bool {
+    let .Ok(parts) = try id.split_once("-") else { return false }
+    if parts.before.len != THREAD_ID_BYTES * 2 { return false }
+    for i in 0..parts.before.len {
+        if !std.text.is_ascii_hexdigit(parts.before.byte(i)) { return false }
+    }
+    let number = std.num.parse_u64(parts.after) ?? 0
+    number > 0 && parts.after == "$number"
+}
+
+pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<str>) -> (Turn, str) fails { ThreadError } {
     if thread.status != .Idle { fail .Busy }
     if prompt.trim().is_empty() { fail .EmptyPrompt }
     let first = thread.history.is_empty()
@@ -15,8 +31,10 @@ pub fn Thread.start(mut thread: Thread, prompt: str, move output_prompt: Option<
     }
     let new_context = first || thread.history[thread.cursor() - 1].change is .AgentRestarted { .. }
     thread.status = .Running
-    record(mut thread, .TurnStarted { prompt: prompt.clone() })
-    if new_context { thread.result.initial_prompt(prompt) } else { prompt.clone() }
+    let turn = Turn { id: next_action_id(thread), cursor: thread.cursor() + 1 }
+    record(mut thread, .TurnStarted { turn: turn.id.clone(), prompt: prompt.clone() })
+    let message = if new_context { thread.result.initial_prompt(prompt) } else { prompt.clone() }
+    (turn, message)
 }
 
 pub fn Thread.text(mut thread: Thread, move chunk: str) fails { ThreadError } {

@@ -39,8 +39,9 @@ priv fn choice_text(choice: odst.Choice) -> str {
     name
 }
 
-priv fn permission_text(number: u64, p: odst.Permission, active: bool) -> str {
-    let out = "\n#$number ${label(p.action)}"
+priv fn permission_text(request: str, p: odst.Permission, active: bool) -> str {
+    let id = label(request)
+    let out = "\n#$id ${label(p.action)}"
     if !active { return "$out  ${label(p.title)} (closed)\n" }
     let paths = [edit.path.clone() for edit in p.edits]
     if p.title != p.command && !paths.contains(p.title) { out.push("  ${label(p.title)}") }
@@ -63,7 +64,7 @@ priv fn permission_text(number: u64, p: odst.Permission, active: bool) -> str {
     }
     if p.truncated { out.push("  Preview truncated. Review the full operation before approving.\n") }
     for choice in p.options {
-        out.push("  answer $number ${label(choice.id)}  (${choice_text(choice)})\n")
+        out.push("  answer $id ${label(choice.id)}  (${choice_text(choice)})\n")
     }
     out
 }

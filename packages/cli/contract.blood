@@ -17,15 +17,15 @@ priv enum Command {
     },
     @cli.Command(help: "Replay the thread and follow new events")
     Watch { @cli.Command(help: "Start after this event number") after: Option<u64> },
-    @cli.Command(help: "Show the agent state and active turn number")
+    @cli.Command(help: "Show the agent state and active turn ID")
     Status,
-    @cli.Command(help: "Cancel the active turn or a specific turn number")
-    Cancel { @cli.Command(positional: true) turn: Option<u64> },
+    @cli.Command(help: "Cancel the active turn or a specific turn ID")
+    Cancel { @cli.Command(positional: true) turn: Option<str> },
     @cli.Command(help: "List open permission requests")
     Pending,
     @cli.Command(help: "Answer a permission request and follow its turn")
     Answer {
-        @cli.Command(positional: true) request: u64,
+        @cli.Command(positional: true) request: str,
         @cli.Command(positional: true) option: str,
     },
 }
