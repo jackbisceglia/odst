@@ -1,0 +1,94 @@
+namespace odst_cli
+
+priv fn approval(number: u64) -> odst.Event {
+    let permission = odst.Permission {
+        action: "execute", title: "Build", command: "make test", cwd: "/work",
+        options: [odst.Choice { id: "once", name: "Allow once", kind: "allow_once" }],
+    }
+    odst.Event { number, change: .PermissionRequested { permission } }
+}
+
+test "the public command names and flags parse without a gateway" {
+    let send = cli.parse<Command>(["send", "hello", "--result", "brief"])?
+    assert send is .Send { prompt: "hello", result: .Some("brief") }
+    assert cli.parse<Command>(["watch", "--after", "7"])? is .Watch { after: .Some(7) }
+    assert cli.parse<Command>(["pending"])? is .Pending
+    assert cli.parse<Command>(["status"])? is .Status
+    assert cli.parse<Command>(["cancel"])? is .Cancel { turn: .None }
+    assert cli.parse<Command>(["cancel", "5"])? is .Cancel { turn: .Some(5) }
+    assert cli.parse<Command>(["answer", "2", "once"])? is .Answer { request: 2, option: "once" }
+    assert (try cli.parse<Command>(["answer", "2"])).is_err()
+    assert (try cli.parse<Command>(["watch", "--after", "-1"])).is_err()
+}
+
+test "send authenticates, encodes the standing instruction and follows the accepted cursor" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+        http.ClientStubCtrl.on_post("/turns", 202, "4")
+        http.ClientStubCtrl.on_get("/events/4", 200, """
+            [{"number":5,"change":{"Text":{"text":"done"}}},{"number":6,"change":"TurnFinished"}]
+            """)
+        assert run(test_gateway(), .Send { prompt: "say \"hi\"", result: .Some("brief") })? == 0
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[0].headers.get("Authorization") == .Some("Bearer test")
+        let .Json { data } = sent[0].body else { assert false; return }
+        let task = std.json.decode<StartTurn>(data)?
+        assert task.prompt == "say \"hi\"" && task.outputPrompt == .Some("brief")
+        assert std.sys.Stdio.Capture.stdout_text()? == "done\n"
+    }
+}
+
+test "answer stops at its own failure even when a newer approval is already pending" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+        http.ClientStubCtrl.on_post("/permissions/2", 202, "3")
+        http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/permissions", 200, [approval(6)])
+        let events: Vec<odst.Event> = [
+            odst.Event { number: 4, change: .TurnFailed { reason: "original error" } },
+            odst.Event { number: 5, change: .TurnStarted { prompt: "next" } },
+            approval(6),
+        ]
+        http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/events/3", 200, events)
+        assert run(test_gateway(), .Answer { request: 2, option: "once" })? == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("original error")
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}
+
+test "answer shows requests which were already open and returns" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+        http.ClientStubCtrl.on_post("/permissions/2", 202, "4")
+        http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/permissions", 200, [approval(3)])
+        assert run(test_gateway(), .Answer { request: 2, option: "once" })? == 0
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.contains("answer 3 once") && output.contains("make test") && output.contains("/work")
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "replay closes answered requests without offering another answer" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+        let events: Vec<odst.Event> = [
+            approval(2),
+            odst.Event { number: 3, change: .PermissionAnswered { request: 2, option: "once" } },
+            odst.Event { number: 4, change: .TurnFinished },
+        ]
+        http.ClientStubCtrl.on_json<Vec<odst.Event>>(.Get, "/events/1", 200, events)
+        http.ClientStubCtrl.on_get("/permissions", 200, "[]")
+        assert follow(test_gateway(), 1, .Turn)? == 0
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.contains("Build (closed)") && output.contains("#2 answered once")
+        assert !output.contains("answer 2 once")
+    }
+}
+
+test "cancel targets the observed turn and reports if it finished first" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), HttpTransport, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+        http.ClientStubCtrl.on_get("/status", 200, r#"{"Running":{"turn":4}}"#)
+        http.ClientStubCtrl.on_post("/turns/4/cancel", 202, "5")
+        http.ClientStubCtrl.on_get("/events/5", 200, r#"[{"number":6,"change":"TurnFinished"}]"#)
+        let _ = run(test_gateway(), .Cancel { turn: .None }) catch {
+            Failure { message } => { assert message.contains("finished before cancellation"); return },
+            _ => ?,
+        }
+        assert false
+    }
+}

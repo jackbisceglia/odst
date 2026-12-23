@@ -12,36 +12,26 @@ The engine owns one thread and runs one OpenCode session at a time in a single c
 | --- | --- |
 | [core](packages/core/domains/harness/contract.blood) | Runs the agent, tracks turns, records events and resolves permissions. |
 | [server](packages/server/contract.blood) | Exposes the engine over HTTP, authenticates requests and maps errors to responses. |
-| [cli](packages/cli/pyproject.toml) | Provides the `odst-cli` command using only Python's standard library at runtime. |
+| [cli](packages/cli/contract.blood) | Sends prompts, follows events and handles approvals in the terminal. |
 
-Blood builds core and server. The CLI is an independent Python package and
-uses the same HTTP API available to any other client.
+All three packages are written in Blood. The CLI uses core's public event and
+status types and communicates with the gateway over HTTP.
 
 ## Run it locally
 
 Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19),
-Clang and Python 3.9 or newer. The engine also needs a configured
-[OpenCode CLI](https://opencode.ai/docs/cli/acp/) on your path. The tests run
-without OpenCode or model credentials.
+Clang and a configured [OpenCode CLI](https://opencode.ai/docs/cli/acp/) on
+the gateway machine. Build both executables from the repository root.
 
 ```sh
 blood pkg fetch
-blood check
-blood lint packages/core packages/server
-blood test --release
 blood build server.main -o ./odst
-python3 -m unittest discover -s packages/cli
-python3 -m unittest discover -s tests
+blood build odst_cli.main -o ./odst-cli
+./odst-cli --help
 ```
 
-The last command runs the built gateway and CLI against a local scripted agent.
-
-The release commands work around a [Linux development linker issue](https://github.com/anomalyco/blood/issues/59).
-This build was tested on Linux with Clang 18 and OpenCode 2.6.6.
-
-To install the CLI, run `python3 -m pip install ./packages/cli` in a virtual
-environment. You can also substitute `python3 packages/cli/odst_cli.py` for
-`odst-cli` in the examples without installing anything.
+The client only needs the `odst-cli` binary for its platform and the gateway
+connection settings. Run it from this directory or put it on your `PATH`.
 
 Start the server in the background so the client can reuse the token in the
 same shell. Replace `"$PWD"` with the absolute path of another checkout if needed.
@@ -53,8 +43,9 @@ export ODST_TOKEN="$(openssl rand -hex 32)"
 ./odst "$PWD" &
 gateway=$!
 
-odst-cli send 'What is this project?' --result 'Reply in one sentence.'
-odst-cli send 'Which file should I read first?'
+./odst-cli status
+./odst-cli send 'What is this project?' --result 'Reply in one sentence.'
+./odst-cli send 'Which file should I read first?'
 ```
 
 The first accepted prompt sets a standing result instruction. The default is
@@ -71,13 +62,13 @@ the gateway. Place it last in the `permissions` array.
 { "action": "read", "resource": "*", "effect": "ask" }
 ```
 
-Ask it to read a file with `odst-cli send 'Read README.md'`.
+Ask it to read a file with `./odst-cli send 'Read README.md'`.
 Press Ctrl-C in the client while the request is open. The gateway keeps running.
 
 ```sh
-odst-cli pending
-odst-cli answer 2 once   # use the request number and option shown
-odst-cli watch           # replay from the start, then follow
+./odst-cli pending
+./odst-cli answer 2 once   # use the request number and option shown
+./odst-cli watch           # replay from the start, then follow
 ```
 
 Another terminal can use the same commands with the same `ODST_TOKEN`.
@@ -98,9 +89,9 @@ contain sensitive data.
 ## Check or stop a turn
 
 ```sh
-odst-cli status          # e.g. Running turn 1
-odst-cli watch --after 2 # replay events after event 2 and keep following
-odst-cli cancel 1        # stop only turn 1
+./odst-cli status          # e.g. Running turn 1
+./odst-cli watch --after 2 # replay events after event 2 and keep following
+./odst-cli cancel 1        # stop only turn 1
 ```
 
 Ctrl-C detaches the client. `cancel` without a number looks up the active turn
@@ -119,6 +110,22 @@ conversation context. ODST never retries the interrupted work automatically.
 If the agent exits, startup fails or the protocol breaks, `status` and `watch`
 report why the agent is offline. You can still replay events until the gateway
 stops. Start a new gateway with a fresh token to continue.
+
+## Development checks
+
+Run these after building both executables. The last command uses Python 3.9+
+for the integration test runner and scripted ACP agent. The tests run without
+OpenCode or model credentials.
+
+```sh
+blood check
+blood lint packages/core packages/server packages/cli
+blood test --release
+python3 -m unittest discover -s tests
+```
+
+The release commands work around a [Linux development linker issue](https://github.com/anomalyco/blood/issues/59).
+This build was tested on Linux with Clang 18 and OpenCode 2.6.6.
 
 ## Inside core
 
@@ -156,11 +163,15 @@ For a second device, expose the gateway at the root of a private HTTPS origin
 using a proxy such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
 Set `ODST_URL` on the client to that origin without a path, query or credentials.
 It takes precedence over `ODST_PORT`. Plain HTTP is limited to loopback.
+HTTPS uses the system trust store by default. Set `SSL_CERT_FILE` to use a
+PEM bundle for a private CA. Blood 0.0.19's HTTPS client requires an IPv4
+address and uses [experimental TLS](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/http).
 Restrict access to yourself. Anyone with access and the token can prompt the
 agent and approve its tools.
 
 Events live in memory until shutdown. Keep experimental threads short because a
-full replay returns the entire transcript. Start each server with a fresh token
+full replay returns the entire transcript. The CLI accepts replies up to 64 MiB.
+Start each server with a fresh token
 and discard old turn numbers, request numbers and cursors. Restarting the
 gateway creates a fresh thread.
 Other harnesses, persistence and tool-based results are still

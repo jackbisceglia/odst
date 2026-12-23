@@ -118,8 +118,14 @@ packages/
     impl.blood
     main.blood
   cli/
-    pyproject.toml
-    odst_cli.py
+    contract.blood
+    impl.blood
+    gateway.blood
+    transport.blood
+    events.blood
+    permission.blood
+    terminal.blood
+    main.blood
 ```
 
 - **Core** owns orchestration, harness processes and the domain rules. Each
@@ -127,8 +133,9 @@ packages/
   to know. Its sibling `impl.blood` implements those rules. Reusable code goes in `lib/`.
 - **Server** translates between HTTP and the core engine. It handles bearer
   authentication, request parsing, response serialization and status codes.
-- **Clients** each have a package and use the public HTTP API. A client that
-  only answers pending questions can skip the rest of the transcript.
+- **Clients** each have a package and use the public HTTP API. The Blood CLI
+  reuses core's event and status types. A client that only answers pending
+  questions can skip the rest of the transcript.
 
 ## First experiment
 

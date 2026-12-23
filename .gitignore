@@ -1,8 +1,6 @@
 .blood/
 /odst
+/odst-cli
 /build/
 __pycache__/
-/packages/cli/build/
-/packages/cli/dist/
-/packages/cli/*.egg-info/
 .venv/

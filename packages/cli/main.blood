@@ -1,0 +1,25 @@
+namespace odst_cli
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let command = cli.try_parse_env_as<Command>("odst-cli", "") catch {
+            usage => return cli.report(move usage),
+        }
+        try {
+            let gateway = load_gateway()?
+            if gateway.origin.host == "[::1]" && gateway.origin.scheme is .Http {
+                provide { http.TlsNone, Loopback6(gateway.origin.port) } {
+                    return run(gateway, move command)?
+                }
+            }
+            let config = http.ClientFetchConfig { allow_http: gateway.origin.scheme is .Http, allow_private_ips: true }
+            let trust = std.sys.Env.var_non_empty("SSL_CERT_FILE")
+            provide { ClientRoots(trust), http.DnsLookup, http.ClientFetch(config), HttpTransport } {
+                run(gateway, move command)?
+            }
+        } catch {
+            Failure { message } => { std.sys.Stdio.eprintln(message); 1 },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Cannot write output ($kind)"); 1 },
+        }
+    }
+}

@@ -1,0 +1,39 @@
+namespace odst_cli
+
+priv fn hidden(c: std.text.Char) -> bool {
+    c != ' ' && (std.text.char_width(c) == 0 || std.text.is_whitespace(c) || c == 0xad)
+}
+
+priv fn readable(text: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    let i = 0u64
+    while i < text.len {
+        let first = std.text.decode_char(text, i)
+        if hidden(first.c) {
+            if first.c == '\n' || first.c == '\t' { out.push_char(first.c) }
+            i += first.len
+        } else {
+            let end = std.text.next_grapheme(text, i)
+            out.push(text[i..end])
+            i = end
+        }
+    }
+    out
+}
+
+priv fn label(text: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    for c in text.chars() {
+        match c {
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            _ if !hidden(c) => out.push_char(c),
+            _ if c < 256 => { out.push("\\x"); out.push_hex_u64(c.to_u64(), 2) },
+            _ if c < 65536 => { out.push("\\u"); out.push_hex_u64(c.to_u64(), 4) },
+            _ => { out.push("\\U"); out.push_hex_u64(c.to_u64(), 8) },
+        }
+    }
+    out
+}

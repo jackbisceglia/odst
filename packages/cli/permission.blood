@@ -1,0 +1,69 @@
+namespace odst_cli
+
+priv fn changed_lines(mut out: str, sign: str, lines: [str], start: u64, count: u64, clipped: bool) {
+    for i in start..start + count {
+        out.push("  $sign ${label(lines[i])}\n")
+        if i + 1 == lines.len && !clipped { out.push("    \\ No newline at end of file\n") }
+    }
+}
+
+priv fn edit_text(edit: odst.EditPreview) -> str {
+    let path = label(edit.path)
+    if edit.before == edit.after { return "  $path (no textual change in preview)\n" }
+    let before = edit.before.split("\n")
+    let after = edit.after.split("\n")
+    let changes = diff.diff_lines(edit.before, edit.after)
+    let out = ""
+    for hunk in diff.group_hunks(changes, 0) {
+        out.push("  $path:${edit.line + hunk.edits[0].a_start}\n")
+        for run in hunk.edits {
+            match run.op {
+                .Delete => changed_lines(mut out, "-", before, run.a_start, run.a_len, edit.beforeClipped),
+                .Insert => changed_lines(mut out, "+", after, run.b_start, run.b_len, edit.afterClipped),
+                .Equal => {},
+            }
+        }
+    }
+    out
+}
+
+priv fn choice_text(choice: odst.Choice) -> str {
+    let name = label(choice.name)
+    let kind = label(choice.kind).replace("_", " ")
+    let lower = std.text.ascii_lower_str(name)
+    if kind.starts_with("$lower ") { return "$name${kind[lower.len..kind.len]}" }
+    let words = lower.split_whitespace()
+    for word in kind.split_whitespace() {
+        if !words.contains(word) { return "$name, $kind" }
+    }
+    name
+}
+
+priv fn permission_text(number: u64, p: odst.Permission, active: bool) -> str {
+    let out = "\n#$number ${label(p.action)}"
+    if !active { return "$out  ${label(p.title)} (closed)\n" }
+    let paths = [edit.path.clone() for edit in p.edits]
+    if p.title != p.command && !paths.contains(p.title) { out.push("  ${label(p.title)}") }
+    out.push("\n")
+    if !p.command.is_empty() { out.push("  In ${label(p.cwd)}\n  $ ${label(p.command)}\n") }
+    if !p.agent.is_empty() { out.push("  Agent  ${label(p.agent)}\n") }
+    if !p.description.is_empty() { out.push("  Description  ${label(p.description)}\n") }
+    if !p.prompt.is_empty() { out.push("  Prompt  ${label(p.prompt)}\n") }
+    if !p.code.is_empty() { out.push("  Code  ${label(p.code)}\n") }
+    for edit in p.edits { out.push(edit_text(edit)) }
+    for path in p.paths {
+        if path != p.title && path != p.cwd && !paths.contains(path) { out.push("  ${label(path)}\n") }
+    }
+    if p.action == "edit" && p.edits.is_empty() {
+        out.push("  No diff provided.\n")
+    } else if p.action == "execute" && p.command.is_empty() && p.code.is_empty() {
+        out.push("  No command provided.\n")
+    } else if p.command.is_empty() && p.edits.is_empty() && p.paths.is_empty() && p.code.is_empty() && p.prompt.is_empty() {
+        out.push("  No operation details provided.\n")
+    }
+    if p.truncated { out.push("  Preview truncated. Review the full operation before approving.\n") }
+    for choice in p.options {
+        out.push("  answer $number ${label(choice.id)}  (${choice_text(choice)})\n")
+    }
+    out
+}

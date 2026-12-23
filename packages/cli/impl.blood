@@ -1,0 +1,67 @@
+namespace odst_cli
+
+priv fn run(gateway: Gateway, move command: Command) -> u8
+    needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    match move command {
+        .Send { prompt, result } => {
+            let body = std.json.encode(StartTurn { prompt, outputPrompt: result })
+            let cursor = request<u64>(gateway, "/turns", .Some(body))?
+            follow(gateway, cursor, .Turn)?
+        },
+        .Watch { after } => follow(gateway, after ?? 0, .Watch)?,
+        .Status => {
+            let state = status(gateway)?
+            let message = match state {
+                .Starting => "Starting",
+                .Idle => "Idle",
+                .Running { turn } => "Running turn $turn",
+                .Cancelling { turn } => "Cancelling turn $turn",
+                .Offline { reason } => fail offline(reason),
+            }
+            std.sys.Stdio.write_out("$message\n")?
+            0
+        },
+        .Cancel { turn } => {
+            let id = if turn is .Some(number) { number } else {
+                let .Running { turn: number } = status(gateway)? else {
+                    fail Failure { message: "No running turn to cancel." }
+                }
+                number
+            }
+            let cursor = request<u64>(gateway, "/turns/$id/cancel", .Some("{}"))?
+            follow(gateway, cursor, .Cancel)?
+        },
+        .Pending => {
+            if !show_pending(gateway, std.u64.MAX)? { let _ = status(gateway)? }
+            0
+        },
+        .Answer { request: number, option } => {
+            let body = std.json.encode(Answer { option })
+            let cursor = request<u64>(gateway, "/permissions/$number", .Some(body))?
+            if show_pending(gateway, cursor)? { return 0 }
+            follow(gateway, cursor, .Turn)?
+        },
+    }
+}
+
+priv fn status(gateway: Gateway) -> odst.EngineStatus needs { Transport, std.sys.Clock } fails { Failure } {
+    let state = request<odst.EngineStatus>(gateway, "/status", .None)?
+    if state is .Offline { reason } { fail offline(reason) }
+    state
+}
+
+priv fn offline(reason: str) -> Failure {
+    Failure { message: "Agent offline. ${label(reason)}" }
+}
+
+priv fn show_pending(gateway: Gateway, before: u64) -> bool
+    needs { Transport, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let shown = false
+    for event in request<Vec<odst.Event>>(gateway, "/permissions", .None)? {
+        if event.number < before {
+            show(event, true)?
+            shown = true
+        }
+    }
+    shown
+}

@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = [sys.executable, ROOT / "packages/cli/odst_cli.py"]
+CLI = ROOT / "odst-cli"
 
 
 class GatewayCase(unittest.TestCase):
@@ -64,7 +65,7 @@ class GatewayCase(unittest.TestCase):
         self.fail(f"Gateway did not reach the expected state within {timeout} seconds")
 
     def cli(self, *args, status=0):
-        result = subprocess.run([*CLI, *args], env=self.env, capture_output=True, text=True, timeout=8)
+        result = subprocess.run([CLI, *args], env=self.env, capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout + result.stderr
 
@@ -109,12 +110,12 @@ class GatewayTest(GatewayCase):
         self.wait_for(lambda: self.get("/status") == "Idle")
 
     def test_handoff_after_a_large_tool_update(self):
-        sender = subprocess.Popen([*CLI, "send", "handoff"], env=self.env, stdout=subprocess.DEVNULL)
+        sender = subprocess.Popen([CLI, "send", "handoff"], env=self.env, stdout=subprocess.DEVNULL)
         try:
             self.wait_for(lambda: len(self.get("/permissions")) == 2)
         finally:
-            sender.terminate()
-            sender.wait(timeout=2)
+            sender.send_signal(signal.SIGINT)
+            self.assertIn(sender.wait(timeout=2), (-signal.SIGINT, 130))
         self.assertIn("a.txt:1\n  - old\n  + new", self.cli("pending"))
         remaining = self.cli("answer", "2", "once")
         self.assertIn("answer 3 once", remaining)
@@ -144,7 +145,7 @@ class GatewayTest(GatewayCase):
     def test_mcp_and_subagent_details_in_live_and_pending_views(self):
         output = self.project / "live"
         with output.open("w") as log, subprocess.Popen(
-            [*CLI, "send", "previews"], env=self.env, stdout=log, stderr=subprocess.PIPE, text=True
+            [CLI, "send", "previews"], env=self.env, stdout=log, stderr=subprocess.PIPE, text=True
         ) as sender:
             try:
                 self.wait_for(lambda: "answer 3 once" in output.read_text())
